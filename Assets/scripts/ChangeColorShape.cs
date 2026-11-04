@@ -14,7 +14,8 @@ public class ShapeEffector : MonoBehaviour
 
     void OnTriggerEnter(Collider other)
     {
-        if (!other.CompareTag("Cube")) return;
+        Transform parent = other.transform.parent;
+        if (parent == null || !parent.CompareTag("Cube")) return;
         if (!IsTargetMatch()) return; // non-matching disks do nothing at all
 
         var visual = other.transform.Find("Visual");
@@ -26,18 +27,15 @@ public class ShapeEffector : MonoBehaviour
         switch (effectType)
         {
             case EffectType.Red:
-                rend.material.color = Color.red;
-                if (Condition == "A") stateMachine?.OnCorrectColorHit();
+                ApplyColor(other, rend, Color.red, "red");
                 break;
 
             case EffectType.Blue:
-                rend.material.color = Color.blue;
-                if (Condition == "A") stateMachine?.OnCorrectColorHit();
+                ApplyColor(other, rend, Color.blue, "blue");
                 break;
 
             case EffectType.Green:
-                rend.material.color = Color.green;
-                if (Condition == "A") stateMachine?.OnCorrectColorHit();
+                ApplyColor(other, rend, Color.green, "green");
                 break;
 
             case EffectType.TurnSphere:
@@ -53,7 +51,21 @@ public class ShapeEffector : MonoBehaviour
                 break;
         }
     }
+    void ApplyColor(Collider other, Renderer rend, Color color, string colorName)
+    {
+        if (rend != null) rend.material.color = color;
+        if (Condition == "A") stateMachine?.OnCorrectColorHit();
 
+        SnapToPoint snap = other.GetComponentInParent<SnapToPoint>();
+        if (snap == null)
+        {
+            Debug.LogWarning($"[ShapeEffector] No SnapToPoint found on {other.name} or its parents — home slot unchanged.");
+            return;
+        }
+
+        if (snap.IsOwner)
+            snap.OnColorHit(colorName);
+    }
     private bool IsTargetMatch()
     {
         return effectType switch

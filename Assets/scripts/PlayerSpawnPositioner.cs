@@ -1,10 +1,11 @@
 using Unity.Netcode;
 using UnityEngine;
 
-public class PlayerSpawnPositioner : NetworkBehaviour
+public class Positioner : NetworkBehaviour
 {
     [SerializeField] private Transform startSpotClient;
     [SerializeField] private Transform startSpotHost;
+    [SerializeField] private  FreePlayController freeplay;
 
 
     public void MoveToStartSpot()
@@ -20,5 +21,6 @@ public class PlayerSpawnPositioner : NetworkBehaviour
                 transform.SetPositionAndRotation(startSpotClient.position, startSpotClient.rotation);
             }
 
+            freeplay.BeginFreePlay();
     }
 }

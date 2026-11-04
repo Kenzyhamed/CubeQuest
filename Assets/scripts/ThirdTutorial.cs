@@ -1,30 +1,18 @@
 using UnityEngine;
+using TMPro;
 using System.Collections;
 
-public class ThirdTutorial: MonoBehaviour
+public class ThirdTutorial : MonoBehaviour
 {
     [Header("Audio")]
     public AudioSource audioSource;
     public AudioClip introVoiceover;
-    public AudioClip findMSound;
 
-    [Header("Shelves")]
-    public GameObject[] shelves;
-
-    [Header("Letter Cubes (for condition A bounce)")]
-    public GameObject[] letterCubes;
-
-    [Header("Disks")]
-    public GameObject[] disks;
-
-    [Header("Shapes")]
-    public GameObject[] shapes;
-
-    [Header("Target Display")]
+    [Header("Target Shape Display")]
+    // The target shape indicator — its own object, separate from the target
+    // letter. Its mesh is swapped rather than swapping whole objects.
+    [Header("Target Letter Display")]
     public GameObject targetLetterDisplay;
-    public GameObject targetShapeObject;
-    public Mesh cubeMesh;
-    public Mesh cylinderMesh;
 
     [Header("Slot")]
     public GameObject yellowSlot;
@@ -33,114 +21,116 @@ public class ThirdTutorial: MonoBehaviour
     public GameObject mCube;
     public float moveDuration = 1.5f;
 
-    [Header("Demo Targets (for hand pointing / m cube movement)")]
-    public Transform blueDiskTransform;
-    public Transform cylinderShapeTransform;
-
-    [Header("Guide Hand (single hand - animator bools driven directly)")]
-    public Animator handAnimator;
-
     [Header("Blink Settings")]
-    public float blinkInterval = 0.2f;
     public float slowBlinkInterval = 0.4f;
 
+    [Header("Motion Settings")]
+    public float jumpHeight = 0.05f;
+    public float jumpPeriod = 0.8f;    // seconds for one up-and-down arc
+
+    [Header("Shapes")]
+    public Transform sphereShape;
+    public Transform cylinderShape;
+    public Transform shapePanel;
+
     public TargetManager targetmanager;
+    public TutorialModeController mode;
+    public GameManager gameManager;
 
-    Coroutine _shelfBlink, _cubeBounce, _diskBlink, _shapeBlink, _slotBlink, _letterBlink, _targetBlink, _mBounce;
-    Vector3 _mCubeStartPos;
-
-
+    Coroutine _panelBlink, _shapeBlink;
+    float _t0;
+    [SerializeField] private  FreePlayController freeplay;
     public void Play()
     {
+        freeplay.EndFreePlay();
+        mode.BeginTutorial(); 
+        _t0 = Time.time;
+
+        SetShapesVisible(true);
+        SetShapePanel(true);
+
         if (audioSource != null && introVoiceover != null)
             audioSource.PlayOneShot(introVoiceover);
-
-        if (mCube != null)
-            _mCubeStartPos = mCube.transform.position;
 
         StartCoroutine(RunTimeline());
     }
 
     IEnumerator RunTimeline()
     {
-        // t=6 - shelves flash slowly
-        yield return new WaitForSeconds(6f);
-        _shelfBlink = StartCoroutine(BlinkLoop(shelves, slowBlinkInterval));
+  
 
-        // t=10 - shelves stop, cubes jump up and down (condition A)
-        yield return new WaitForSeconds(4f);
-        StopBlink(_shelfBlink, shelves);
-        _cubeBounce = StartCoroutine(BounceAllLoop(letterCubes, 4f));
+        SetTargetLetter("M");
+        SetTargetShape("none");          // nothing shown until 11s
 
-        // t=14 - cubes stop, disks flash slowly
-        yield return new WaitForSeconds(4f);
-        if (_cubeBounce != null) StopCoroutine(_cubeBounce);
-        ResetPositions(letterCubes);
-        _diskBlink = StartCoroutine(BlinkLoop(disks, slowBlinkInterval));
+        // 11s — target shape becomes a cylinder
+        yield return WaitUntil(11f);
+        SetTargetShape("cylinder");
 
-        // t=18 - disks stop, shapes flash slowly
-        yield return new WaitForSeconds(4f);
-        StopBlink(_diskBlink, disks);
-        _shapeBlink = StartCoroutine(BlinkLoop(shapes, slowBlinkInterval));
+        // 13s — target shape becomes a sphere
+        yield return WaitUntil(13f);
+        SetTargetShape("sphere");
 
-        // t=23 - shapes stop, yellow slot flashes slowly
-        yield return new WaitForSeconds(5f);
-        StopBlink(_shapeBlink, shapes);
-        _slotBlink = StartCoroutine(BlinkLoop(new[] { yellowSlot }, slowBlinkInterval));
+        // 19s — shape panel blinks slowly
+        yield return WaitUntil(19f);
+        _panelBlink = StartCoroutine(BlinkLoop(One(shapePanel.gameObject), slowBlinkInterval));
 
-        // t=30 - slot stops, target letter flashes
-        yield return new WaitForSeconds(7f);
-        StopBlink(_slotBlink, new[] { yellowSlot });
-        _letterBlink = StartCoroutine(BlinkLoop(new[] { targetLetterDisplay }, slowBlinkInterval));
+        // 23s — panel stops, sphere blinks slowly
+        yield return WaitUntil(23f);
+        StopBlink(_panelBlink, One(shapePanel.gameObject)); _panelBlink = null;
+        _shapeBlink = StartCoroutine(BlinkLoop(One(sphereShape.gameObject), slowBlinkInterval));
 
-        // t=34 - letter stops, target mesh becomes cube + blue, flashes slowly
-        yield return new WaitForSeconds(4f);
-        StopBlink(_letterBlink, new[] { targetLetterDisplay });
-        SetTargetMesh(cubeMesh);
-        SetTargetColor(Color.blue);
-        _targetBlink = StartCoroutine(BlinkLoop(new[] { targetShapeObject }, slowBlinkInterval));
+        // 25s — cylinder blinks slowly
+        yield return WaitUntil(25f);
+        StopBlink(_shapeBlink, One(sphereShape.gameObject));
+        _shapeBlink = StartCoroutine(BlinkLoop(One(cylinderShape.gameObject), slowBlinkInterval));
 
-        // t=44 - target mesh changes to cylinder
-        yield return new WaitForSeconds(10f);
-        StopBlink(_targetBlink, new[] { targetShapeObject });
-        SetTargetMesh(cylinderMesh);
+        // 30s — M cube travels to the sphere and knocks it
+        yield return WaitUntil(30f);
+        StopBlink(_shapeBlink, One(cylinderShape.gameObject)); _shapeBlink = null;
+        SetCubePhysicsActive(mCube, false);              // park kinematic for scripted motion
+        yield return MoveCube(mCube, sphereShape.position, moveDuration);
+        yield return JumpOnce(sphereShape.gameObject);   // the "hit"
 
-        // t=53 - m cube jumps up and down
-        yield return new WaitForSeconds(9f);
-        _mBounce = StartCoroutine(BounceLoop(mCube, 3f));
+        // 35s — on to the yellow slot
+        yield return WaitUntil(35f);
+        yield return MoveCube(mCube, yellowSlot.transform.position, moveDuration);
+        SetCubePhysicsActive(mCube, true);               // hand it back to physics
 
-        // t=65 (1:05) - m cube moves to blue disk and hits it
-        yield return new WaitForSeconds(12f);
-        yield return StartCoroutine(MoveCube(mCube, blueDiskTransform.position, moveDuration));
+        // ── Timeline complete ───────────────────────────────────────────
+        yield return WaitUntil(38f);
+        mode.SetCubesGrabbable(true);
+        targetmanager.SetTargetsTut3();
+    }
 
-        // t=75 (1:15) - m cube moves to cylinder
-        yield return new WaitForSeconds(10f - moveDuration);
-        yield return StartCoroutine(MoveCube(mCube, cylinderShapeTransform.position, moveDuration));
+    IEnumerator WaitUntil(float secondsFromStart)
+    {
+        while (Time.time - _t0 < secondsFromStart) yield return null;
+    }
 
-        // t=89 (1:29) - m cube moves to slot
-        yield return new WaitForSeconds(14f - moveDuration);
-        yield return StartCoroutine(MoveCube(mCube, yellowSlot.transform.position, moveDuration));
+    // ── Target letter ────────────────────────────────────────────────────
+    TMP_Text _targetLetterText;
 
-        // t=94 (1:34) - m cube returns to the yellow slot, color/shape reset,
-        // bounces again, FindM sound plays
-        yield return new WaitForSeconds(5f - moveDuration);
-        yield return StartCoroutine(MoveCube(mCube, yellowSlot.transform.position, moveDuration));
-        SetTargetColor(Color.white);
-        SetTargetMesh(cubeMesh);
-        _mBounce = StartCoroutine(BounceLoop(mCube, 3f));
-        if (audioSource != null && findMSound != null)
-            audioSource.PlayOneShot(findMSound);
+    void SetTargetLetter(string letter)
+    {
+        if (targetLetterDisplay == null) return;
 
-        // t=103 (1:43) - pointing hand: m cube -> disk -> cylinder -> slot, 1.5s each
-        yield return new WaitForSeconds(9f);
-        yield return StartCoroutine(HandDemo(isB2: false));
+        if (_targetLetterText == null)
+            _targetLetterText = targetLetterDisplay.GetComponent<TMP_Text>();
 
-        // t=114 (1:54) - same sequence, b2 hand style
-        yield return new WaitForSeconds(5f);
-        yield return StartCoroutine(HandDemo(isB2: true));
+        if (_targetLetterText != null) _targetLetterText.text = letter;
+    }
 
-        // timeline complete
-        targetmanager.SetTargets();
+    // ── Target shape ─────────────────────────────────────────────────────
+    // GameManager owns the mesh and its per-shape scale.
+    // Valid names: "sphere", "cube", "cylinder", "none".
+    void SetTargetShape(string shapeName)
+    {
+        if (gameManager != null) gameManager.UpdateMesh(shapeName);
+    }
+
+    GameObject[] One(GameObject go)
+    {
+        return new GameObject[] { go };
     }
 
     // ── Blink helpers ────────────────────────────────────────────────────
@@ -171,18 +161,18 @@ public class ThirdTutorial: MonoBehaviour
     }
 
     // ── Bounce helpers ──────────────────────────────────────────────────
+    // Driven by local elapsed time, not Time.time, so every bounce starts and
+    // ends flat instead of snapping to a mid-arc height on the first frame.
     IEnumerator BounceLoop(GameObject cube, float duration)
     {
         if (cube == null) yield break;
 
         Vector3 basePos = cube.transform.position;
-        float jumpHeight = 0.05f;
-        float jumpSpeed = 2f;
         float elapsed = 0f;
 
         while (elapsed < duration)
         {
-            float yOffset = Mathf.Abs(Mathf.Sin(Time.time * jumpSpeed)) * jumpHeight;
+            float yOffset = Mathf.Abs(Mathf.Sin(Mathf.PI * elapsed / jumpPeriod)) * jumpHeight;
             cube.transform.position = basePos + Vector3.up * yOffset;
             elapsed += Time.deltaTime;
             yield return null;
@@ -191,40 +181,9 @@ public class ThirdTutorial: MonoBehaviour
         cube.transform.position = basePos;
     }
 
-    IEnumerator BounceAllLoop(GameObject[] cubes, float duration)
+    IEnumerator JumpOnce(GameObject cube)
     {
-        if (cubes == null || cubes.Length == 0) yield break;
-
-        Vector3[] basePositions = new Vector3[cubes.Length];
-        for (int i = 0; i < cubes.Length; i++)
-            if (cubes[i] != null) basePositions[i] = cubes[i].transform.position;
-
-        float jumpHeight = 0.05f;
-        float jumpSpeed = 2f;
-        float elapsed = 0f;
-
-        while (elapsed < duration)
-        {
-            float yOffset = Mathf.Abs(Mathf.Sin(Time.time * jumpSpeed)) * jumpHeight;
-            for (int i = 0; i < cubes.Length; i++)
-                if (cubes[i] != null) cubes[i].transform.position = basePositions[i] + Vector3.up * yOffset;
-            elapsed += Time.deltaTime;
-            yield return null;
-        }
-
-        ResetPositionsTo(cubes, basePositions);
-    }
-
-    void ResetPositions(GameObject[] cubes)
-    {
-        // no stored base positions available here; left as a hook if cubes
-        // need to be snapped back after StopCoroutine cuts BounceAllLoop early
-    }
-
-    void ResetPositionsTo(GameObject[] cubes, Vector3[] basePositions)
-    {
-        for (int i = 0; i < cubes.Length; i++)
-            if (cubes[i] != null) cubes[i].transform.position = basePositions[i];
+        yield return BounceLoop(cube, jumpPeriod);
     }
 
     // ── Movement helper ─────────────────────────────────────────────────
@@ -245,79 +204,26 @@ public class ThirdTutorial: MonoBehaviour
         cube.transform.position = targetPosition;
     }
 
-    // ── Target shape helpers ────────────────────────────────────────────
-    void SetTargetColor(Color color)
+    // Transform-driven animation fights a Rigidbody, so the cube is parked
+    // kinematic for the scripted part of the demo.
+    void SetCubePhysicsActive(GameObject cube, bool active)
     {
-        if (targetShapeObject == null) return;
-        MeshRenderer mr = targetShapeObject.GetComponent<MeshRenderer>();
-        if (mr != null) mr.material.color = color;
+        if (cube == null) return;
+        Rigidbody rb = cube.GetComponent<Rigidbody>();
+        if (rb == null) return;
+        rb.isKinematic = !active;
+        if (active) rb.WakeUp();
     }
 
-    void SetTargetMesh(Mesh mesh)
+    // ── Visibility helpers ───────────────────────────────────────────────
+    void SetShapesVisible(bool visible)
     {
-        if (targetShapeObject == null || mesh == null) return;
-        MeshFilter mf = targetShapeObject.GetComponent<MeshFilter>();
-        if (mf != null) mf.mesh = mesh;
+        if (sphereShape != null) sphereShape.gameObject.SetActive(visible);
+        if (cylinderShape != null) cylinderShape.gameObject.SetActive(visible);
     }
 
-    // ── Hand demo ────────────────────────────────────────────────────────
-    IEnumerator HandDemo(bool isB2)
+    void SetShapePanel(bool visible)
     {
-        const float showDuration = 1.5f;
-
-        ShowHand(mCube.transform.position,
-            isPointing: !isB2, isGrab: isB2, isKeepHold: false, isRelease: false);
-        yield return new WaitForSeconds(showDuration);
-        HideHand();
-
-        ShowHand(blueDiskTransform.position,
-            isPointing: !isB2, isGrab: false, isKeepHold: isB2, isRelease: false);
-        yield return new WaitForSeconds(showDuration);
-        HideHand();
-
-        ShowHand(cylinderShapeTransform.position,
-            isPointing: !isB2, isGrab: false, isKeepHold: isB2, isRelease: false);
-        yield return new WaitForSeconds(showDuration);
-        HideHand();
-
-        ShowHand(yellowSlot.transform.position,
-            isPointing: !isB2, isGrab: false, isKeepHold: false, isRelease: isB2);
-        yield return new WaitForSeconds(showDuration);
-        HideHand();
-    }
-
-    void ShowHand(Vector3 targetPosition, bool isPointing, bool isGrab, bool isKeepHold, bool isRelease)
-    {
-        SetHandVisible(true);
-
-        if (handAnimator != null)
-        {
-            Vector3 desired = new Vector3(targetPosition.x, targetPosition.y - 0.1f, targetPosition.z - 0.15f);
-            handAnimator.transform.position = desired;
-
-            handAnimator.SetBool("isPointing", isPointing);
-            handAnimator.SetBool("isGrab", isGrab);
-            handAnimator.SetBool("isRelease", isRelease);
-            handAnimator.SetBool("isKeepHold", isKeepHold);
-        }
-    }
-
-    void HideHand()
-    {
-        if (handAnimator != null)
-        {
-            handAnimator.SetBool("isPointing", false);
-            handAnimator.SetBool("isGrab", false);
-            handAnimator.SetBool("isRelease", false);
-            handAnimator.SetBool("isKeepHold", false);
-        }
-
-        SetHandVisible(false);
-    }
-
-    void SetHandVisible(bool visible)
-    {
-        if (handAnimator == null) return;
-        handAnimator.gameObject.SetActive(visible);
+        if (shapePanel != null) shapePanel.gameObject.SetActive(visible);
     }
 }

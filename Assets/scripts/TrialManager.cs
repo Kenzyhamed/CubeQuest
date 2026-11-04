@@ -10,6 +10,7 @@ public class TrialManager : MonoBehaviour
     // ── References ────────────────────────────────────────────────────────
     [Header("References")]
     public GameManager gameManager;
+    public CubeLetterFilter cubeHider;
     public GameObject colorslot;
     public ArmGuideCubeToItsSlot armGuide;
     public SoundStateMachine stateMachine;
@@ -30,24 +31,22 @@ public class TrialManager : MonoBehaviour
     [Header("Letter Blocks")]
     public SnapToPoint[] allBlocks;
 
-    // ── Condition flags (read from GameManager, kept in sync every frame) ──
-    private bool _isA;
-    private bool _isB1;
-    private bool _isB2;
+    // ── Condition edge detection ──────────────────────────────────────────
+    // Conditions themselves are ALWAYS read live from gameManager.
+    // These only exist to detect the frame a toggle flipped.
+    private bool _wasA;
+    private bool _wasB1;
+    private bool _wasB2;
 
-    // ── State Tracking (Condition A) ──────────────────────────────────────
-    private float _timerA = 0f;
-    private bool _wasGrabbedA = false;
-    private bool _pulsing = false;
-    private bool _jumping = false;
-
-    // ── State Tracking (Condition B1 / B2 - arm guide) ────────────────────
-    bool _wasColorCorrect = false;
-    bool _wasShapeCorrect = false;
-    private float _timerGuide = 0f;
-    private bool _wasGrabbedGuide = false;
+    // ── Stage tracking (runs every frame, regardless of conditions) ───────
     private enum GuideStage { None, Cube, Color, Shape, Slot }
     private GuideStage _currentStage = GuideStage.None;
+    private float _timeInStage = 0f;
+    private bool _wasGrabbed = false;
+
+    // ── Presenter state ───────────────────────────────────────────────────
+    private bool _pulsing = false;
+    private bool _jumping = false;
     private bool _isShowing = false;
 
     // ── Shared trial state ────────────────────────────────────────────────
@@ -55,6 +54,7 @@ public class TrialManager : MonoBehaviour
     private string _targetLetter = "";
     private SnapToPoint _currentTargetBlock;
     private int _currentLevelIndex = 0;
+
 
     void Awake()
     {
@@ -64,14 +64,11 @@ public class TrialManager : MonoBehaviour
     // ── Trial Lifecycle ───────────────────────────────────────────────────
     public void StartTrial(string targetLetter, int level)
     {
+        cubeHider.StartLevel(targetLetter);
         ResetAllBlocks();
         _trialActive = true;
         _targetLetter = targetLetter;
         _currentLevelIndex = level;
-
-        _isA = gameManager.isA.Value;
-        _isB1 = gameManager.isB1.Value;
-        _isB2 = gameManager.isB2.Value;
 
         ResetConditionAState();
         ResetGuideConditionState();
@@ -84,54 +81,15 @@ public class TrialManager : MonoBehaviour
             stateMachine.targetLetter = targetLetter;
         }
 
-        StartConditionAAudioIfActive();
-
-        if (level < 6)
-        {
-            SetDisksVisible(false);
-            SetShapesVisible(false);
-            SetShapePanel(false);
-            SetColorPanel(false);
-        }
-        else if (level < 12)
-        {
-            SetDisksVisible(true);
-            SetShapesVisible(false);
-            SetShapePanel(false);
-            SetColorPanel(true);
-        }
-        else
-        {
-            SetDisksVisible(true);
-            SetShapesVisible(true);
-            SetShapePanel(true);
-            SetColorPanel(true);
-        }
+        // Conditions are switched off by GameManager at the start of every
+        // trial, so nothing condition-dependent starts here. Condition A's
+        // audio starts on the toggle edge in HandleConditionEdges instead.
         StartCoroutine(FindTargetBlock());
     }
 
-    void SetDisksVisible(bool visible)
-    {
-        if (redDisk != null) redDisk.gameObject.SetActive(visible);
-        if (blueDisk != null) blueDisk.gameObject.SetActive(visible);
-        if (greenDisk != null) greenDisk.gameObject.SetActive(visible);
-    }
 
-    void SetShapesVisible(bool visible)
-    {
-        if (sphereShape != null) sphereShape.gameObject.SetActive(visible);
-        if (cylinderShape != null) cylinderShape.gameObject.SetActive(visible);
-    }
-    void SetShapePanel(bool visible)
-    {
-        if (shapePanel != null) shapePanel.gameObject.SetActive(visible);
-    }
-    void SetColorPanel(bool visible)
-    {
-        if (colorPanel != null) colorPanel.gameObject.SetActive(visible);
-    }
 
-    void ResetAllBlocks()
+    public void ResetAllBlocks()
     {
         foreach (SnapToPoint block in allBlocks)
         {
@@ -181,8 +139,6 @@ public class TrialManager : MonoBehaviour
     {
         if (!_trialActive) return;
 
-        SyncConditionFlags();
-
         bool isGrabbed = IsBlockGrabbed(_currentTargetBlock);
 
         bool isOnSlot = _currentTargetBlock != null &&
@@ -195,16 +151,24 @@ public class TrialManager : MonoBehaviour
         if (targetMesh == "cube") targetMesh = "none";
         bool shapeCorrect = lb != null && (targetMesh == "none" || lb.meshName.ToLower().Contains(targetMesh));
 
-        // These two blocks are independent (not if/else), so if isA and
-        // isB1/isB2 are both true they run together in the same frame.
-        if (_isA)
+        // Stage tracking happens here, NOT inside the condition blocks, so the
+        // stage stays correct even while every condition is toggled off.
+        TrackStage(isGrabbed, isOnSlot, colorCorrect, shapeCorrect, lb);
+        HandleConditionEdges();
+
+        if (gameManager.isA.Value)
         {
-            RunConditionA(isGrabbed, lb);
+            RunConditionA(isGrabbed);
         }
 
-        if (_isB1 || _isB2)
+        if (gameManager.isB1.Value || gameManager.isB2.Value)
         {
-            RunGuideConditions(isGrabbed, isOnSlot, colorCorrect, shapeCorrect);
+            RunGuideConditions();
+        }
+        else if (_isShowing)
+        {
+            _isShowing = false;
+            if (armGuide != null) armGuide.Hide();
         }
 
         // Note: success/level-advance is triggered from SnapToPoint.RunCheck()
@@ -238,131 +202,14 @@ public class TrialManager : MonoBehaviour
         return localGrab;
     }
 
-    void SyncConditionFlags()
+    // ── Stage tracking ────────────────────────────────────────────────────
+    // Decides which stage the participant should be at and how long they've
+    // been there. Runs unconditionally so toggling a condition on mid-trial
+    // picks up at the right place instead of restarting from scratch.
+    void TrackStage(bool isGrabbed, bool isOnSlot, bool colorCorrect, bool shapeCorrect, LetterBox lb)
     {
-        bool newIsA = gameManager.isA.Value;
-        bool newIsB1 = gameManager.isB1.Value;
-        bool newIsB2 = gameManager.isB2.Value;
-
-        bool aChanged = newIsA != _isA;
-        bool bChanged = (newIsB1 != _isB1) || (newIsB2 != _isB2);
-
-        if (!aChanged && !bChanged) return;
-
-        _isA = newIsA;
-        _isB1 = newIsB1;
-        _isB2 = newIsB2;
-
-        if (aChanged)
-        {
-            ResetConditionAState();
-            StartConditionAAudioIfActive();
-        }
-        if (bChanged) ResetGuideConditionState();
-    }
-
-    void StartConditionAAudioIfActive()
-    {
-        if (_isA && stateMachine != null)
-            stateMachine.StartLevel(_currentLevelIndex);
-    }
-
-    void ResetConditionAState()
-    {
-        _pulsing = false;
-        _jumping = false;
-        _timerA = 0f;
-        _wasGrabbedA = false;
-        StopCoroutine("PulseLoop");
-        StopCoroutine("JumpShakeLoop");
-
-        if (colorslot != null) colorslot.SetActive(true);
-
-        if (_currentTargetBlock != null)
-        {
-            _currentTargetBlock.isBeingControlled = false;
-            Rigidbody rb = _currentTargetBlock.GetComponent<Rigidbody>();
-            if (rb != null) rb.useGravity = true;
-        }
-
-        if (stateMachine != null) stateMachine.StopAudio();
-    }
-
-    void ResetGuideConditionState()
-    {
-        _timerGuide = 0f;
-        _wasGrabbedGuide = false;
-        _wasColorCorrect = false;
-        _wasShapeCorrect = false;
-        _isShowing = false;
-        _currentStage = GuideStage.None;
-        if (armGuide != null) armGuide.Hide();
-    }
-
-    void RunConditionA(bool isGrabbed, LetterBox lb)
-    {
-        if (isGrabbed != _wasGrabbedA)
-        {
-            _timerA = 0f;
-            _wasGrabbedA = isGrabbed;
-
-            if (isGrabbed)
-            {
-                _pulsing = false;
-                _jumping = false;
-                StopCoroutine("JumpShakeLoop");
-
-                if (stateMachine != null)
-                {
-                    bool isCorrectCube = lb != null && lb.letter == _targetLetter;
-                    if (isCorrectCube)
-                    {
-                        stateMachine.OnCorrectCubeGrabbed();
-                        bool colorCorrect = lb != null && (gameManager.levelColors[gameManager.currentLevel.Value].ToLower() == "none" || lb.colorName.ToLower() == gameManager.levelColors[gameManager.currentLevel.Value].ToLower());
-                        string targetMesh = gameManager.levelMesh[gameManager.currentLevel.Value].ToLower();
-                        if (targetMesh == "cube") targetMesh = "none";
-                        bool shapeCorrect = lb != null && (targetMesh == "none" || lb.meshName.ToLower().Contains(targetMesh));
-
-                        if (colorCorrect && gameManager.currentLevel.Value >= 3) stateMachine.OnCorrectColorHit();
-                        if (shapeCorrect && gameManager.currentLevel.Value >= 6) stateMachine.OnCorrectShapeHit();
-                    }
-                }
-            }
-            else
-            {
-                if (stateMachine != null)
-                    stateMachine.OnCubeReleased();
-            }
-        }
-
-        _timerA += Time.deltaTime;
-
-        if (_timerA >= stateMachine.threshold)
-        {
-            _timerA = 0f;
-
-            if (!isGrabbed && !_jumping && !_pulsing)
-            {
-                _pulsing = true;
-                _jumping = true;
-                StartCoroutine(PulseLoop());
-                StartCoroutine(JumpShakeLoop());
-            }
-        }
-    }
-
-    void RunGuideConditions(bool isGrabbed, bool isOnSlot, bool colorCorrect, bool shapeCorrect)
-    {
-        if (isGrabbed != _wasGrabbedGuide)
-        {
-            _timerGuide = 0f;
-            _wasGrabbedGuide = isGrabbed;
-            _isShowing = false;
-            _currentStage = GuideStage.None;
-            if (armGuide != null) armGuide.Hide();
-        }
-
-        _timerGuide += Time.deltaTime;
+        bool grabChanged = isGrabbed != _wasGrabbed;
+        _wasGrabbed = isGrabbed;
 
         GuideStage desiredStage;
 
@@ -391,61 +238,175 @@ public class TrialManager : MonoBehaviour
             desiredStage = GuideStage.None;
         }
 
-        if (desiredStage != _currentStage)
+        if (desiredStage != _currentStage || grabChanged)
         {
             _currentStage = desiredStage;
-            _timerGuide = 0f;
+            _timeInStage = 0f;
             _isShowing = false;
             if (armGuide != null) armGuide.Hide();
         }
 
-        if (!_isShowing && _timerGuide >= stateMachine.threshold && armGuide != null)
+        _timeInStage += Time.deltaTime;
+
+        // Condition A audio is edge-triggered on grab/release. It only fires if
+        // A is on at the moment of the edge — a past grab can't be replayed.
+        if (grabChanged && gameManager.isA.Value && stateMachine != null)
         {
-            switch (_currentStage)
+            if (isGrabbed)
             {
-                case GuideStage.Cube:
-                    if (_currentTargetBlock != null)
-                    {
-                        armGuide.Show(_currentTargetBlock.transform.position, false, _isB1, _isB2);
-                        _isShowing = true;
-                    }
-                    break;
+                _pulsing = false;
+                _jumping = false;
+                StopCoroutine("JumpShakeLoop");
 
-                case GuideStage.Color:
-                    {
-                        Transform colorT = GetColorGuideTarget();
-                        if (colorT != null)
-                        {
-                            armGuide.Show(colorT.position, true, _isB1, _isB2);
-                            _isShowing = true;
-                        }
-                    }
-                    break;
+                if (lb != null && lb.letter == _targetLetter)
+                {
+                    stateMachine.OnCorrectCubeGrabbed();
+                    if (colorCorrect && gameManager.currentLevel.Value >= 3) stateMachine.OnCorrectColorHit();
+                    if (shapeCorrect && gameManager.currentLevel.Value >= 6) stateMachine.OnCorrectShapeHit();
+                }
+            }
+            else
+            {
+                stateMachine.OnCubeReleased();
+            }
+        }
+    }
 
-                case GuideStage.Shape:
-                    {
-                        Transform shapeT = GetShapeGuideTarget();
-                        if (shapeT != null)
-                        {
-                            armGuide.Show(shapeT.position, true, _isB1, _isB2);
-                            _isShowing = true;
-                        }
-                    }
-                    break;
+    // ── Condition toggle edges ────────────────────────────────────────────
+    // The only reason cached bools exist. Everything else reads live.
+    // GameManager switches all three off at the start of every trial, so the
+    // dashboard toggling one ON is what starts its behaviour.
+    void HandleConditionEdges()
+    {
+        bool isA = gameManager.isA.Value;
+        bool isB1 = gameManager.isB1.Value;
+        bool isB2 = gameManager.isB2.Value;
 
-                case GuideStage.Slot:
-                    armGuide.Show(gameManager.slot.position, false, _isB1, _isB2);
-                    _isShowing = true;
-                    break;
-
-                case GuideStage.None:
-                default:
-                    break;
+        if (isA != _wasA)
+        {
+            _wasA = isA;
+            if (isA)
+            {
+                if (stateMachine != null) stateMachine.StartLevel(_currentLevelIndex);
+            }
+            else
+            {
+                StopIdleAnimations();
+                if (stateMachine != null) stateMachine.StopAudio();
             }
         }
 
-        _wasColorCorrect = colorCorrect;
-        _wasShapeCorrect = shapeCorrect;
+        // Tracked separately so a direct B1 -> B2 swap still re-poses the hand.
+        if (isB1 != _wasB1 || isB2 != _wasB2)
+        {
+            _wasB1 = isB1;
+            _wasB2 = isB2;
+            _isShowing = false;
+            if (armGuide != null) armGuide.Hide();
+        }
+    }
+
+    void StopIdleAnimations()
+    {
+        _pulsing = false;
+        _jumping = false;
+        StopCoroutine("PulseLoop");
+        StopCoroutine("JumpShakeLoop");
+
+        if (colorslot != null) colorslot.SetActive(true);
+
+        if (_currentTargetBlock != null)
+        {
+            _currentTargetBlock.isBeingControlled = false;
+            Rigidbody rb = _currentTargetBlock.GetComponent<Rigidbody>();
+            if (rb != null) rb.useGravity = true;
+        }
+    }
+
+    void ResetConditionAState()
+    {
+        StopIdleAnimations();
+        if (stateMachine != null) stateMachine.StopAudio();
+    }
+
+    void ResetGuideConditionState()
+    {
+        _timeInStage = 0f;
+        _wasGrabbed = false;
+        _isShowing = false;
+        _currentStage = GuideStage.None;
+        if (armGuide != null) armGuide.Hide();
+    }
+
+    // ── Condition A (audio-visual) ────────────────────────────────────────
+    // Grab/release audio lives in TrackStage. This only drives the sustained
+    // idle animation, so it resumes correctly when A is toggled on mid-trial.
+    void RunConditionA(bool isGrabbed)
+    {
+        if (stateMachine == null) return;
+
+        bool shouldIdle = !isGrabbed && _timeInStage >= stateMachine.threshold;
+
+        if (shouldIdle && !_pulsing && !_jumping)
+        {
+            _pulsing = true;
+            _jumping = true;
+            StartCoroutine(PulseLoop());
+            StartCoroutine(JumpShakeLoop());
+        }
+    }
+
+    // ── Conditions B1 / B2 (arm guide) ────────────────────────────────────
+    // Pure presenter. The stage is already resolved by TrackStage.
+    void RunGuideConditions()
+    {
+        if (_isShowing || armGuide == null) return;
+        if (stateMachine == null || _timeInStage < stateMachine.threshold) return;
+
+        bool isB1 = gameManager.isB1.Value;
+        bool isB2 = gameManager.isB2.Value;
+
+        switch (_currentStage)
+        {
+            case GuideStage.Cube:
+                if (_currentTargetBlock != null)
+                {
+                    armGuide.Show(_currentTargetBlock.transform.position, false, isB1, isB2);
+                    _isShowing = true;
+                }
+                break;
+
+            case GuideStage.Color:
+                {
+                    Transform colorT = GetColorGuideTarget();
+                    if (colorT != null)
+                    {
+                        armGuide.Show(colorT.position, true, isB1, isB2);
+                        _isShowing = true;
+                    }
+                }
+                break;
+
+            case GuideStage.Shape:
+                {
+                    Transform shapeT = GetShapeGuideTarget();
+                    if (shapeT != null)
+                    {
+                        armGuide.Show(shapeT.position, true, isB1, isB2);
+                        _isShowing = true;
+                    }
+                }
+                break;
+
+            case GuideStage.Slot:
+                armGuide.Show(gameManager.slot.position, false, isB1, isB2);
+                _isShowing = true;
+                break;
+
+            case GuideStage.None:
+            default:
+                break;
+        }
     }
 
     Transform GetColorGuideTarget()

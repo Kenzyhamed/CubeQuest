@@ -7,16 +7,18 @@ public class AdminDashboardController : NetworkBehaviour
     [Header("References")]
     [Tooltip("Assign your scene's GameManager here.")]
     [SerializeField] private GameManager gameManager;
+    [SerializeField] private TargetManager targetmanager;
     [SerializeField] private TutorialModeController tutorialMode;
     [SerializeField] private FirstTutorial tut1;
     [SerializeField] private SecondTutorial tut2;
     [SerializeField] private ThirdTutorial tut3;
+    [SerializeField] private  FreePlayController freeplay;
 
 
     public void ToggleA()
     {
         if (!ValidateGameManager()) return;
-        if (IsServer)
+        if (true)
         {
             gameManager.isA.Value = !gameManager.isA.Value;
         }
@@ -31,27 +33,51 @@ public class AdminDashboardController : NetworkBehaviour
     {
         tutorialMode.BeginTutorial();
         tut2.Play();
+  
     }
     public void StartT3()
     {
         tutorialMode.BeginTutorial();
-        tut2.Play();
+        tut3.Play();
     }
+    public void StartS1()
+    {
+        freeplay.EndFreePlay();
+        targetmanager.SetTargetsP1();
+      
+  
+    }
+    public void StartS2()
+    {
+        freeplay.EndFreePlay();
+        targetmanager.SetTargetsP2();
+    
+    }
+    public void StartS3()
+    {
+        freeplay.EndFreePlay();
+        targetmanager.SetTargetsP3();
 
+    }
     public void ToggleB1()
     {
+
         if (!ValidateGameManager()) return;
-        if (IsServer)
+        if (true)
         {
+            gameManager.isB2.Value = false;
             gameManager.isB1.Value = !gameManager.isB1.Value;
+
         }
+
     }
 
     public void ToggleB2()
     {
         if (!ValidateGameManager()) return;
-        if (IsServer)
+        if (true)
         {
+            gameManager.isB1.Value = false;
             gameManager.isB2.Value = !gameManager.isB2.Value;
         }
     }

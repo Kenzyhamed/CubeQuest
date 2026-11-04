@@ -1,12 +1,14 @@
 using UnityEngine;
+using TMPro;
 using System.Collections;
 
-public class FirstTutorial: MonoBehaviour
+public class FirstTutorial : MonoBehaviour
 {
     [Header("Audio")]
     public AudioSource audioSource;
     public AudioClip introVoiceover;
     public AudioClip findMSound;
+
 
     [Header("Shelves")]
     public GameObject[] shelves;
@@ -14,17 +16,11 @@ public class FirstTutorial: MonoBehaviour
     [Header("Letter Cubes (for condition A bounce)")]
     public GameObject[] letterCubes;
 
-    [Header("Disks")]
-    public GameObject[] disks;
-
-    [Header("Shapes")]
-    public GameObject[] shapes;
+    [Header("Letters (letter faces/labels that blink at 14s)")]
+    public GameObject[] letters;
 
     [Header("Target Display")]
     public GameObject targetLetterDisplay;
-    public GameObject targetShapeObject;
-    public Mesh cubeMesh;
-    public Mesh cylinderMesh;
 
     [Header("Slot")]
     public GameObject yellowSlot;
@@ -33,42 +29,144 @@ public class FirstTutorial: MonoBehaviour
     public GameObject mCube;
     public float moveDuration = 1.5f;
 
-    [Header("Demo Targets (for hand pointing / m cube movement)")]
-    public Transform blueDiskTransform;
-    public Transform cylinderShapeTransform;
-
-    [Header("Guide Hand (single hand - animator bools driven directly)")]
-    public Animator handAnimator;
+    [Header("Guide Hand")]
+    public ArmGuideCubeToItsSlot armGuide;   // its own 'slot' must be the yellow slot
 
     [Header("Blink Settings")]
     public float blinkInterval = 0.2f;
     public float slowBlinkInterval = 0.4f;
 
-    public TargetManager targetmanager;
+    [Header("Motion Settings")]
+    public float jumpHeight = 0.05f;
+    public float jumpPeriod = 0.8f;    // seconds for one up-and-down arc
+    public float shakeAmplitude = 0.012f;
+    public float shakeFrequency = 12f;
 
+    public TargetManager targetmanager;
+    public TutorialModeController mode;
+    [SerializeField] private  FreePlayController freeplay;
     Coroutine _shelfBlink, _cubeBounce, _diskBlink, _shapeBlink, _slotBlink, _letterBlink, _targetBlink, _mBounce;
     Vector3 _mCubeStartPos;
-
+    float _t0;
 
     public void Play()
     {
+        freeplay.EndFreePlay();
+        mode.BeginTutorial();
+
         if (audioSource != null && introVoiceover != null)
             audioSource.PlayOneShot(introVoiceover);
-
-        if (mCube != null)
-            _mCubeStartPos = mCube.transform.position;
-
         StartCoroutine(RunTimeline());
+        
     }
 
     IEnumerator RunTimeline()
     {
-        // t=6 - shelves flash slowly
-        yield return new WaitForSeconds(6f);
+        _t0 = Time.time;
+        SetTargetLetter("M");
+        if (mCube != null) _mCubeStartPos = mCube.transform.position; // re-enabled at the end of the demo
+
+        // 3s — targets appear
+        yield return WaitUntil(3f);
 
 
-        // timeline complete
-        targetmanager.SetTargets();
+        // 8s — three shelves blink slowly
+        yield return WaitUntil(8f);
+        _shelfBlink = StartCoroutine(BlinkLoop(shelves, slowBlinkInterval));
+
+        // 12s — all cubes jump once (shelves stop blinking)
+        yield return WaitUntil(12f);
+        StopBlink(_shelfBlink, shelves); _shelfBlink = null;
+        StartCoroutine(JumpAllOnce(letterCubes));
+
+        // 14s — all letters blink slowly
+        yield return WaitUntil(14f);
+        _letterBlink = StartCoroutine(BlinkLoop(letters, slowBlinkInterval));
+
+        // 19s — yellow slot blinks slowly (letters stop)
+        yield return WaitUntil(20f);
+        StopBlink(_letterBlink, letters); _letterBlink = null;
+        _slotBlink = StartCoroutine(BlinkLoop(One(yellowSlot), slowBlinkInterval));
+
+        // 25s — target letter blinks slowly (slot stops)
+        yield return WaitUntil(29f);
+        StopBlink(_slotBlink, One(yellowSlot)); _slotBlink = null;
+        _targetBlink = StartCoroutine(BlinkLoop(One(targetLetterDisplay), slowBlinkInterval));
+
+        // 30s — M cube rises and shakes, target letter keeps blinking
+        yield return WaitUntil(30f);
+        SetCubePhysicsActive(mCube, false);
+        _mBounce = StartCoroutine(BounceAndShake(mCube, 3.5f));
+
+        // 34s — M cube travels to the yellow slot, sits 2s, then returns
+        yield return WaitUntil(34f);
+        if (_mBounce != null) { StopCoroutine(_mBounce); _mBounce = null; }
+        if (mCube != null && yellowSlot != null)
+        {
+            yield return MoveCube(mCube, yellowSlot.transform.position, moveDuration);
+            yield return new WaitForSeconds(2f);
+            yield return MoveCube(mCube, _mCubeStartPos, moveDuration);
+        }
+
+        // 39s — target letter cycles L → N → M, half a second each
+        yield return WaitUntil(39f);
+        StopBlink(_targetBlink, One(targetLetterDisplay)); _targetBlink = null;
+        SetTargetLetter("L");
+        yield return new WaitForSeconds(0.5f);
+        SetTargetLetter("N");
+        yield return new WaitForSeconds(0.5f);
+        SetTargetLetter("M");
+
+        // 50s — "find M" sound plays, M cube jumps up and down
+        yield return WaitUntil(49f);
+        if (audioSource != null && findMSound != null)
+            audioSource.PlayOneShot(findMSound);
+        StartCoroutine(BounceLoop(mCube, 3f));
+
+        // 58s — pointing hand: M cube 2.5s, then yellow slot 2.5s
+        yield return WaitUntil(60f);
+        yield return PointAt(mCube, 3f);
+        yield return PointAt(yellowSlot, 3f);
+
+        // 63s — grabbing hand at the cube, then releasing at the slot
+        yield return WaitUntil(74f);
+        yield return GrabAt(mCube, 3f);
+        yield return ReleaseAt(yellowSlot, 3f);
+
+        // 1:24 — grabbing hand returns to the M cube while it jumps, 3s
+        yield return WaitUntil(84f);
+        StartCoroutine(BounceLoop(mCube, 3f));
+        yield return GrabAt(mCube, 3f);
+
+        // ── Timeline complete ───────────────────────────────────────────
+        if (armGuide != null) armGuide.Hide();
+        SetCubePhysicsActive(mCube, true);
+        yield return WaitUntil(99f);
+        mode.SetCubesGrabbable(true);
+        targetmanager.SetTargetsTut1();
+
+    }
+
+    IEnumerator WaitUntil(float secondsFromStart)
+    {
+        while (Time.time - _t0 < secondsFromStart) yield return null;
+    }
+
+
+
+    TMP_Text _targetLetterText;
+
+    void SetTargetLetter(string letter)
+    {
+        if (_targetLetterText == null)
+            _targetLetterText = targetLetterDisplay.GetComponent<TMP_Text>();
+
+        _targetLetterText.text = letter;
+    }
+
+    GameObject[] One(GameObject go)
+    {
+        return new GameObject[] { go };
     }
 
     // ── Blink helpers ────────────────────────────────────────────────────
@@ -99,24 +197,29 @@ public class FirstTutorial: MonoBehaviour
     }
 
     // ── Bounce helpers ──────────────────────────────────────────────────
+    // Driven by local elapsed time, not Time.time, so every bounce starts and
+    // ends flat instead of snapping to a mid-arc height on the first frame.
     IEnumerator BounceLoop(GameObject cube, float duration)
     {
         if (cube == null) yield break;
 
         Vector3 basePos = cube.transform.position;
-        float jumpHeight = 0.05f;
-        float jumpSpeed = 2f;
         float elapsed = 0f;
 
         while (elapsed < duration)
         {
-            float yOffset = Mathf.Abs(Mathf.Sin(Time.time * jumpSpeed)) * jumpHeight;
+            float yOffset = Mathf.Abs(Mathf.Sin(Mathf.PI * elapsed / jumpPeriod)) * jumpHeight;
             cube.transform.position = basePos + Vector3.up * yOffset;
             elapsed += Time.deltaTime;
             yield return null;
         }
 
         cube.transform.position = basePos;
+    }
+
+    IEnumerator JumpOnce(GameObject cube)
+    {
+        yield return BounceLoop(cube, jumpPeriod);
     }
 
     IEnumerator BounceAllLoop(GameObject[] cubes, float duration)
@@ -127,13 +230,11 @@ public class FirstTutorial: MonoBehaviour
         for (int i = 0; i < cubes.Length; i++)
             if (cubes[i] != null) basePositions[i] = cubes[i].transform.position;
 
-        float jumpHeight = 0.05f;
-        float jumpSpeed = 2f;
         float elapsed = 0f;
 
         while (elapsed < duration)
         {
-            float yOffset = Mathf.Abs(Mathf.Sin(Time.time * jumpSpeed)) * jumpHeight;
+            float yOffset = Mathf.Abs(Mathf.Sin(Mathf.PI * elapsed / jumpPeriod)) * jumpHeight;
             for (int i = 0; i < cubes.Length; i++)
                 if (cubes[i] != null) cubes[i].transform.position = basePositions[i] + Vector3.up * yOffset;
             elapsed += Time.deltaTime;
@@ -143,10 +244,28 @@ public class FirstTutorial: MonoBehaviour
         ResetPositionsTo(cubes, basePositions);
     }
 
-    void ResetPositions(GameObject[] cubes)
+    IEnumerator JumpAllOnce(GameObject[] cubes)
     {
-        // no stored base positions available here; left as a hook if cubes
-        // need to be snapped back after StopCoroutine cuts BounceAllLoop early
+        yield return BounceAllLoop(cubes, jumpPeriod);
+    }
+
+    IEnumerator BounceAndShake(GameObject cube, float duration)
+    {
+        if (cube == null) yield break;
+
+        Vector3 basePos = cube.transform.position;
+        float elapsed = 0f;
+
+        while (elapsed < duration)
+        {
+            float rise = Mathf.Sin(Mathf.PI * Mathf.Clamp01(elapsed / duration)) * jumpHeight * 1.5f;
+            float shake = Mathf.Sin(elapsed * shakeFrequency * Mathf.PI * 2f) * shakeAmplitude;
+            cube.transform.position = basePos + Vector3.up * rise + Vector3.right * shake;
+            elapsed += Time.deltaTime;
+            yield return null;
+        }
+
+        cube.transform.position = basePos;
     }
 
     void ResetPositionsTo(GameObject[] cubes, Vector3[] basePositions)
@@ -173,79 +292,53 @@ public class FirstTutorial: MonoBehaviour
         cube.transform.position = targetPosition;
     }
 
-    // ── Target shape helpers ────────────────────────────────────────────
-    void SetTargetColor(Color color)
+    // Transform-driven animation fights a Rigidbody, so the cube is parked
+    // kinematic for the scripted part of the demo.
+    void SetCubePhysicsActive(GameObject cube, bool active)
     {
-        if (targetShapeObject == null) return;
-        MeshRenderer mr = targetShapeObject.GetComponent<MeshRenderer>();
-        if (mr != null) mr.material.color = color;
-    }
-
-    void SetTargetMesh(Mesh mesh)
-    {
-        if (targetShapeObject == null || mesh == null) return;
-        MeshFilter mf = targetShapeObject.GetComponent<MeshFilter>();
-        if (mf != null) mf.mesh = mesh;
+        if (cube == null) return;
+        Rigidbody rb = cube.GetComponent<Rigidbody>();
+        if (rb == null) return;
+        rb.isKinematic = !active;
+        if (active) rb.WakeUp();
     }
 
     // ── Hand demo ────────────────────────────────────────────────────────
-    IEnumerator HandDemo(bool isB2)
+    // Drives ArmGuideCubeToItsSlot through its existing Show/Hide API only.
+    // Hide() first every time: Show() repositions the hand only while it is
+    // hidden, and Hide() is also what clears the previous pose's bools.
+    IEnumerator PointAt(GameObject target, float duration)
     {
-        const float showDuration = 1.5f;
+        if (target == null || armGuide == null) yield break;
 
-        ShowHand(mCube.transform.position,
-            isPointing: !isB2, isGrab: isB2, isKeepHold: false, isRelease: false);
-        yield return new WaitForSeconds(showDuration);
-        HideHand();
+        armGuide.Hide();
+        armGuide.Show(target.transform.position, isAtColorOrShape: false, isB1: true, isB2: false);
 
-        ShowHand(blueDiskTransform.position,
-            isPointing: !isB2, isGrab: false, isKeepHold: isB2, isRelease: false);
-        yield return new WaitForSeconds(showDuration);
-        HideHand();
-
-        ShowHand(cylinderShapeTransform.position,
-            isPointing: !isB2, isGrab: false, isKeepHold: isB2, isRelease: false);
-        yield return new WaitForSeconds(showDuration);
-        HideHand();
-
-        ShowHand(yellowSlot.transform.position,
-            isPointing: !isB2, isGrab: false, isKeepHold: false, isRelease: isB2);
-        yield return new WaitForSeconds(showDuration);
-        HideHand();
+        yield return new WaitForSeconds(duration);
+        armGuide.Hide();
     }
 
-    void ShowHand(Vector3 targetPosition, bool isPointing, bool isGrab, bool isKeepHold, bool isRelease)
+    IEnumerator GrabAt(GameObject target, float duration)
     {
-        SetHandVisible(true);
+        if (target == null || armGuide == null) yield break;
 
-        if (handAnimator != null)
-        {
-            Vector3 desired = new Vector3(targetPosition.x, targetPosition.y - 0.1f, targetPosition.z - 0.15f);
-            handAnimator.transform.position = desired;
+        // Away from armGuide.slot, so its distance check resolves to the grab pose.
+        armGuide.Hide();
+        armGuide.Show(target.transform.position, isAtColorOrShape: false, isB1: false, isB2: true);
 
-            handAnimator.SetBool("isPointing", isPointing);
-            handAnimator.SetBool("isGrab", isGrab);
-            handAnimator.SetBool("isRelease", isRelease);
-            handAnimator.SetBool("isKeepHold", isKeepHold);
-        }
+        yield return new WaitForSeconds(duration);
+        armGuide.Hide();
     }
 
-    void HideHand()
+    IEnumerator ReleaseAt(GameObject target, float duration)
     {
-        if (handAnimator != null)
-        {
-            handAnimator.SetBool("isPointing", false);
-            handAnimator.SetBool("isGrab", false);
-            handAnimator.SetBool("isRelease", false);
-            handAnimator.SetBool("isKeepHold", false);
-        }
+        if (target == null || armGuide == null) yield break;
 
-        SetHandVisible(false);
-    }
+        // On armGuide.slot, so its distance check resolves to the release pose.
+        armGuide.Hide();
+        armGuide.Show(target.transform.position, isAtColorOrShape: false, isB1: false, isB2: true);
 
-    void SetHandVisible(bool visible)
-    {
-        if (handAnimator == null) return;
-        handAnimator.gameObject.SetActive(visible);
+        yield return new WaitForSeconds(duration);
+        armGuide.Hide();
     }
 }

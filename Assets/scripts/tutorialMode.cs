@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 using Oculus.Interaction;
+using Oculus.Interaction.HandGrab;
 public class TutorialModeController : NetworkBehaviour
 {
     [SerializeField] private GameManager gameManager;
@@ -9,52 +10,57 @@ public class TutorialModeController : NetworkBehaviour
     [Tooltip("All cube GameObjects that should be non-grabbable during tutorial.")]
     [SerializeField] public List<GameObject> allCubes;
 
-    [Tooltip("Other systems to pause during tutorial (TrialManager, SoundStateMachine, etc.)")]
-    [SerializeField] private List<MonoBehaviour> mechanismsToDisable;
-
     private NetworkVariable<bool> _tutorialActive = new(
         false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
     public bool IsTutorialActive => _tutorialActive.Value;
 
-    // Call this server-side when the tutorial should begin (e.g. from OnEnterPressed/BeginSessionRpc)
+    public override void OnNetworkSpawn()
+    {
+        _tutorialActive.OnValueChanged += OnTutorialActiveChanged;
+        ApplyLocalState(_tutorialActive.Value);   // late joiners get the current state
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        _tutorialActive.OnValueChanged -= OnTutorialActiveChanged;
+    }
+
+    private void OnTutorialActiveChanged(bool previous, bool current)
+    {
+        ApplyLocalState(current);
+    }
+
+    // Local effects, run on BOTH machines via OnValueChanged.
+    private void ApplyLocalState(bool tutorialActive)
+    {
+        SetCubesGrabbable(!tutorialActive);
+    }
+
+    /// <summary>Server only. Flips the networked flag; both machines react.</summary>
     public void BeginTutorial()
     {
         if (!IsServer) return;
         _tutorialActive.Value = true;
-        gameManager.isA.Value = false;
-        gameManager.isB1.Value = false;
-        gameManager.isB2.Value = false;
-        SetCubesGrabbableRpc(false);
+        gameManager.SetConditions(false, false, false);
     }
 
-    // Call this once the tutorial sequence is actually finished
+    /// <summary>Server only. Call when the tutorial sequence is finished.</summary>
     public void EndTutorial()
     {
         if (!IsServer) return;
-
         _tutorialActive.Value = false;
-        SetCubesGrabbableRpc(true);
-
     }
 
-    [Rpc(SendTo.Everyone)]
-    private void SetCubesGrabbableRpc(bool grabbable)
+    public void SetCubesGrabbable(bool grabbable)
     {
         foreach (var cube in allCubes)
         {
             if (cube == null) continue;
-            var grab = cube.GetComponent<Grabbable>(); // swap for your actual grab component
-            if (grab != null) grab.enabled = grabbable;
-        }
-    }
-
-    [Rpc(SendTo.Everyone)]
-    private void SetMechanismsEnabledRpc(bool enabledState)
-    {
-        foreach (var mechanism in mechanismsToDisable)
-        {
-            if (mechanism != null) mechanism.enabled = enabledState;
+            foreach (var hg in cube.GetComponentsInChildren<HandGrabInteractable>(true))
+                hg.enabled = grabbable;
+            foreach (var g in cube.GetComponentsInChildren<GrabInteractable>(true))
+                g.enabled = grabbable;
         }
     }
 }

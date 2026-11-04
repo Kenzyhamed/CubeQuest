@@ -20,8 +20,12 @@ public class GameManager : NetworkBehaviour
     public string[] levelColors;
     public string[] levelMesh;
 
+    public TargetManager targetmanager;
+    public TutorialModeController mode;
+    public FreePlayController freeplay;
+
     public NetworkVariable<int> currentLevel = new NetworkVariable<int>(
-        0,
+        -1,
         NetworkVariableReadPermission.Everyone,
         NetworkVariableWritePermission.Server
     );
@@ -49,7 +53,7 @@ public class GameManager : NetworkBehaviour
 
     public void SetTargets(string[] levelLettersCon, string[] levelColorsCon, string[] levelMeshCon)
     {
-
+        Debug.Log($"current level before{currentLevel.Value}");
         levelLetters = levelLettersCon;
         levelColors = levelColorsCon;
         levelMesh = levelMeshCon;
@@ -57,9 +61,9 @@ public class GameManager : NetworkBehaviour
         {
             currentLevel.Value = 0;
         }
-        
-   
+        Debug.Log($"current level{currentLevel.Value}");
     }
+
 
     /// <summary>Called by AdminDashboardController when a level trigger is poked.</summary>
     public void GoToLevel(int levelIndex)
@@ -78,11 +82,40 @@ public class GameManager : NetworkBehaviour
 
     }
 
+    // ── Conditions ──────────────────────────────────────────────────────
+    // Write permission on the three NetworkVariables is Server, so a client
+    // has to ask the server to change them. The wrapper picks the right path
+    // so callers (dashboard, TrialManager) don't have to care which machine
+    // they're on.
+    public void SetConditions(bool a, bool b1, bool b2)
+    {
+        if (IsServer)
+        {
+            isA.Value = a;
+            isB1.Value = b1;
+            isB2.Value = b2;
+        }
+        else
+        {
+            SetConditionsRpc(a, b1, b2);
+        }
+    }
+
+    [Rpc(SendTo.Server)]
+    private void SetConditionsRpc(bool a, bool b1, bool b2)
+    {
+        isA.Value = a;
+        isB1.Value = b1;
+        isB2.Value = b2;
+    }
+
     void RefreshCondition()
     {
         var active = new System.Collections.Generic.List<string>();
         if (isA.Value) active.Add("A");
-        if (isB1.Value) active.Add("B1");
+        if (isB1.Value){
+            active.Add("B1");
+            Debug.LogWarning("B1  is showing");}
         if (isB2.Value) active.Add("B2");
         currentcondition = string.Join("+", active);
     }
@@ -90,11 +123,23 @@ public class GameManager : NetworkBehaviour
     // Fires on EVERY machine (host and client) once the new level value has synced.
     void HandleLevelChanged(int oldLevel, int newLevel)
     {
-        StartCoroutine(LoadLevelRoutine(newLevel));
+        if(newLevel >= levelLetters.Length)
+        {
+            freeplay.BeginFreePlay();
+
+        }
+        else
+        {
+            Debug.Log($"Starting level{newLevel}");
+            StartCoroutine(LoadLevelRoutine(newLevel));
+        }
+
+
     }
 
     IEnumerator LoadLevelRoutine(int levelIndex)
     {
+
         if (levelLetters == null || levelIndex >= levelLetters.Length)
             yield break;
 
@@ -105,23 +150,31 @@ public class GameManager : NetworkBehaviour
             trialmanager.stateMachine.targetLetter = levelLetters[levelIndex];
             trialmanager.stateMachine.PlayIntroOnly(levelIndex);
         }
-
+        Debug.LogWarning($"[LoadLevel] levelColors has {levelColors.Length} entries");
+        Debug.LogWarning($"[LoadLevel] levelColors has {levelMesh.Length} entries");
         // Runs locally on both machines — TrialManager itself stays a plain
         // MonoBehaviour and doesn't care whether this machine is host or client.
-        trialmanager.StartTrial(levelLetters[levelIndex], levelIndex);
+
 
         if (targetLetterText != null) targetLetterText.text = levelLetters[levelIndex];
 
         if (levelMesh != null && levelIndex < levelMesh.Length)
+
             UpdateMesh(levelMesh[levelIndex]);
 
         if (levelColors != null && levelIndex < levelColors.Length)
             UpdateColor(levelColors[levelIndex]);
 
         Debug.Log($"Loaded level {levelIndex + 1}, letter: {levelLetters[levelIndex]}, mesh: {levelMesh?[levelIndex]}, color: {levelColors?[levelIndex]}");
+
+        // Every trial starts with all conditions off; the dashboard toggles
+        // them back on. Server-gated so this fires once, not once per machine.
+        if (IsServer) SetConditions(false, false, false);
+
+        trialmanager.StartTrial(levelLetters[levelIndex], levelIndex);
     }
 
-    void UpdateMesh(string meshName)
+    public void UpdateMesh(string meshName)
     {
         MeshFilter meshFilter = targetShape.GetComponent<MeshFilter>();
         if (meshFilter == null) return;
@@ -225,7 +278,7 @@ public class GameManager : NetworkBehaviour
 
     IEnumerator NextLevelAfterDelay()
     {
-        yield return new WaitForSeconds(4f);
+        yield return new WaitForSeconds(.5f);
         if (IsServer)
         {
             currentLevel.Value = currentLevel.Value + 1; // triggers HandleLevelChanged on both machines
@@ -234,4 +287,5 @@ public class GameManager : NetworkBehaviour
 
 
     }
+
 }

@@ -1,13 +1,11 @@
 using Unity.Netcode;
 using UnityEngine;
 
-// Place this on a NetworkObject that already lives in your scene
-// (e.g. alongside RoleManager), so it auto-spawns for host and client.
-public class SessionFlowManager : NetworkBehaviour
+public class LobbyManager : NetworkBehaviour
 {
-    [SerializeField] private GameObject enterButton; // the poke-interactable button GameObject
-    [SerializeField] private FirstTutorial tutorialOne;
-    [SerializeField] private PlayerSpawnPositioner positioner;
+    [SerializeField] private GameObject enterButton; 
+
+    [SerializeField] private Positioner positioner;
     private readonly NetworkVariable<int> _connectedCount = new(
         0,
         NetworkVariableReadPermission.Everyone,
@@ -15,19 +13,20 @@ public class SessionFlowManager : NetworkBehaviour
 
     public override void OnNetworkSpawn()
     {
+        enterButton.SetActive(true/*current >= 2*/);
         if (IsServer)
         {
             _connectedCount.Value = NetworkManager.Singleton.ConnectedClientsList.Count;
             NetworkManager.Singleton.OnClientConnectedCallback += HandleClientCountChanged;
             NetworkManager.Singleton.OnClientDisconnectCallback += HandleClientCountChanged;
-        }
+        };
 
-        _connectedCount.OnValueChanged += (_, current) =>
+        /*_connectedCount.OnValueChanged += (_, current) =>
         {
             // Only the host should ever see this button
             if (IsHost && enterButton != null)
-                enterButton.SetActive(current >= 2);
-        };
+                enterButton.SetActive(truecurrent >= 2);
+        }      */
     }
 
     public override void OnNetworkDespawn()
@@ -38,17 +37,19 @@ public class SessionFlowManager : NetworkBehaviour
             NetworkManager.Singleton.OnClientDisconnectCallback -= HandleClientCountChanged;
         }
     }
-
     private void HandleClientCountChanged(ulong _) =>
         _connectedCount.Value = NetworkManager.Singleton.ConnectedClientsList.Count;
 
-    // Wire this to the poke interactable's "When Select" UnityEvent in the Inspector
+
     public void OnEnterPressed()
     {
         Debug.Log("pressed on enter");
-        if (!IsHost) return;
+        //if (!IsHost) return;
+
         enterButton.SetActive(false);
         BeginSessionRpc();
+
+
     }
 
     [Rpc(SendTo.Everyone)]
@@ -56,7 +57,9 @@ public class SessionFlowManager : NetworkBehaviour
     {
             Debug.Log("Begin Session enter");
             positioner.MoveToStartSpot();
-            tutorialOne.Play();
 
     }
+
+
+
 }
