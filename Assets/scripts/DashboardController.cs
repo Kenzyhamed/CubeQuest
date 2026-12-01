@@ -2,117 +2,152 @@ using UnityEngine;
 using TMPro;
 using Unity.Netcode;
 
+/// <summary>
+/// The researcher's in-world controls. Every button is a single call into
+/// SessionState or PhaseDirector.
+///
+/// It used to write NetworkVariables directly, which only worked because
+/// RoleManager hides this object on the client. Now it goes through
+/// SessionState, which routes a client's write through an Rpc - so the
+/// dashboard would keep working if it were ever shown to a second researcher.
+/// </summary>
 public class AdminDashboardController : NetworkBehaviour
 {
     [Header("References")]
-    [Tooltip("Assign your scene's GameManager here.")]
-    [SerializeField] private GameManager gameManager;
-    [SerializeField] private TargetManager targetmanager;
-    [SerializeField] private TutorialModeController tutorialMode;
+    [SerializeField] private CQSessionState state;
+    [SerializeField] private PhaseDirector director;
+
+    [Header("Protocols")]
+    [SerializeField] private LevelSet setP1;
+    [SerializeField] private LevelSet setP2;
+    [SerializeField] private LevelSet setP3;
+
+    [Header("Tutorials")]
     [SerializeField] private FirstTutorial tut1;
     [SerializeField] private SecondTutorial tut2;
     [SerializeField] private ThirdTutorial tut3;
-    [SerializeField] private  FreePlayController freeplay;
 
+    // ── conditions ────────────────────────────────────────────────────────
+    // B1 and B2 are mutually exclusive; SessionState enforces that, so these
+    // no longer have to clear the other one by hand.
 
     public void ToggleA()
     {
-        if (!ValidateGameManager()) return;
-        if (true)
-        {
-            gameManager.isA.Value = !gameManager.isA.Value;
-        }
+        if (!Ready()) return;
+        state.ToggleA();
+    }
 
-    }
-    public void StartT1()
-    {
-        tutorialMode.BeginTutorial();
-        tut1.Play();
-    }
-    public void StartT2()
-    {
-        tutorialMode.BeginTutorial();
-        tut2.Play();
-  
-    }
-    public void StartT3()
-    {
-        tutorialMode.BeginTutorial();
-        tut3.Play();
-    }
-    public void StartS1()
-    {
-        freeplay.EndFreePlay();
-        targetmanager.SetTargetsP1();
-      
-  
-    }
-    public void StartS2()
-    {
-        freeplay.EndFreePlay();
-        targetmanager.SetTargetsP2();
-    
-    }
-    public void StartS3()
-    {
-        freeplay.EndFreePlay();
-        targetmanager.SetTargetsP3();
-
-    }
     public void ToggleB1()
     {
-
-        if (!ValidateGameManager()) return;
-        if (true)
-        {
-            gameManager.isB2.Value = false;
-            gameManager.isB1.Value = !gameManager.isB1.Value;
-
-        }
-
+        if (!Ready()) return;
+        state.ToggleB1();
     }
 
     public void ToggleB2()
     {
-        if (!ValidateGameManager()) return;
-        if (true)
-        {
-            gameManager.isB1.Value = false;
-            gameManager.isB2.Value = !gameManager.isB2.Value;
-        }
+        if (!Ready()) return;
+        state.ToggleB2();
     }
+
+    // ── tutorials ─────────────────────────────────────────────────────────
+    // The phase change locks the cubes on both machines; the tutorial unlocks
+    // them itself when its timeline hands over.
+
+    public void StartT1()
+    {
+        if (!Ready()) return;
+        director.BeginTutorial();
+        tut1.Play();
+    }
+
+    public void StartT2()
+    {
+        if (!Ready()) return;
+        director.BeginTutorial();
+        tut2.Play();
+    }
+
+    public void StartT3()
+    {
+        if (!Ready()) return;
+        director.BeginTutorial();
+        tut3.Play();
+    }
+
+    // ── protocols ─────────────────────────────────────────────────────────
+    // One call each. BeginTrials sets the phase, loads the set, starts at
+    // level 0 and plays the set's start cue.
+
+    public void StartS1()
+    {
+        if (!Ready()) return;
+        director.BeginTrials(setP1);
+    }
+
+    public void StartS2()
+    {
+        if (!Ready()) return;
+        director.BeginTrials(setP2);
+    }
+
+    public void StartS3()
+    {
+        if (!Ready()) return;
+        director.BeginTrials(setP3);
+    }
+
+    // ── level jump ────────────────────────────────────────────────────────
 
     public void ChangeLevel(GameObject poked)
     {
-        if (!ValidateGameManager()) return;
+        if (!Ready()) return;
 
         if (poked == null)
         {
-            Debug.LogWarning("AdminDashboardController: ChangeLevel called with a null GameObject.");
+            Debug.LogWarning("[Dashboard] ChangeLevel called with a null GameObject.", this);
             return;
         }
+
         if (!TryGetNumberFromChildText(poked, out int levelNumber))
         {
-            Debug.LogWarning($"AdminDashboardController: could not read a number from '{poked.name}' or its children.");
+            Debug.LogWarning($"[Dashboard] No number readable from '{poked.name}'.", this);
             return;
         }
 
-        gameManager.GoToLevel(levelNumber - 1); // GoToLevel already writes currentLevel.Value internally
+        director.GoToLevel(levelNumber - 1);
     }
 
-    private bool ValidateGameManager()
+    // ── logging controls ──────────────────────────────────────────────────
+    // Wire these to two dashboard buttons so a real session starts and stops
+    // deliberately, rather than on Play.
+
+    public void StartLogging() => SessionLogger.Instance?.StartSession();
+
+    public void StopLogging() => SessionLogger.Instance?.StopSession();
+
+    // ── helpers ───────────────────────────────────────────────────────────
+
+    private bool Ready()
     {
-        if (gameManager != null) return true;
-        Debug.LogWarning("AdminDashboardController: GameManager reference not set.");
-        return false;
+        if (state == null)
+        {
+            Debug.LogWarning("[Dashboard] SessionState not assigned.", this);
+            return false;
+        }
+
+        if (director == null)
+        {
+            Debug.LogWarning("[Dashboard] PhaseDirector not assigned.", this);
+            return false;
+        }
+
+        return true;
     }
 
     private bool TryGetNumberFromChildText(GameObject obj, out int number)
     {
         number = -1;
-        var tmp = obj.GetComponent<TMP_Text>();
-        if (tmp != null && int.TryParse(tmp.text.Trim(), out number))
-            return true;
-        return false;
+        TMP_Text tmp = obj.GetComponent<TMP_Text>();
+        return tmp != null && int.TryParse(tmp.text.Trim(), out number);
     }
 }

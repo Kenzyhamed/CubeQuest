@@ -25,6 +25,7 @@ EditorBuildSettings:
     guid: 39b496a7e80943e409693ee251dcad61
   m_configObjects:
     Unity.XR.Oculus.Settings: {fileID: 11400000, guid: 8eb809b1382cf4140958e58b7305e774, type: 2}
+    com.unity.dt.app-ui: {fileID: 11400000, guid: 99f9c9493070a9d4c979a8fec7c5a8d3, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}
     com.unity.xr.management.loader_settings: {fileID: 11400000, guid: 758474336c5d6144f866f2ce99632f2a, type: 2}
     com.unity.xr.openxr.settings4: {fileID: 11400000, guid: b4cd0e4068054474cbcb423e0b02b462, type: 2}

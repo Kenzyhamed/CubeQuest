@@ -66,16 +66,12 @@ public class FirstTutorial : MonoBehaviour
         SetTargetLetter("M");
         if (mCube != null) _mCubeStartPos = mCube.transform.position; // re-enabled at the end of the demo
 
-        // 3s — targets appear
-        yield return WaitUntil(3f);
-
-
         // 8s — three shelves blink slowly
-        yield return WaitUntil(8f);
+        yield return WaitUntil(7f);
         _shelfBlink = StartCoroutine(BlinkLoop(shelves, slowBlinkInterval));
 
         // 12s — all cubes jump once (shelves stop blinking)
-        yield return WaitUntil(12f);
+        yield return WaitUntil(14f);
         StopBlink(_shelfBlink, shelves); _shelfBlink = null;
         StartCoroutine(JumpAllOnce(letterCubes));
 

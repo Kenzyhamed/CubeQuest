@@ -3,28 +3,44 @@ using Oculus.Interaction;
 using Unity.Netcode;
 using System.Collections;
 
+/// <summary>
+/// A cube's own behaviour: snapping to points, returning home, and the
+/// celebration and rejection animations.
+///
+/// Also judges a placement on the task slot and announces the result. Splitting
+/// that into a separate PlacementJudge is still worth doing - it is two jobs in
+/// one file - but repointing it off GameManager was the part that mattered,
+/// since that was the last thing keeping GameManager alive.
+///
+/// Judging asks TaskRules against the current LevelSpec, rather than reading
+/// the answer out of a UI label as it used to.
+/// </summary>
 public class SnapToPoint : NetworkBehaviour
 {
     public Transform[] snapPoints;
-    public TutorialModeController tutorialmode;
     public float snapDistance = 0.5f;
 
     [Header("Return to slot settings")]
     public Transform assignedSlot;
 
     [Header("References")]
-    public GameManager gameManager;
+    [Tooltip("The task slot. Was read through GameManager.slot.")]
+    public Transform taskSlot;
+
     public SoundStateMachine stateMachine;
-    private string condition;
 
     public Grabbable _grabbable;
     public bool isBeingControlled = false;
-    public bool correctColor = false;
-    public bool correctShape = false;
+
     [Header("Color slots")]
     public Transform redSlot;
     public Transform greenSlot;
     public Transform blueSlot;
+
+    [Header("Debug")]
+    [Tooltip("Logs every judged placement to the console, tagged [CubeQuest/Place]. " +
+             "Turn this off before real sessions.")]
+    public bool verbosePlacement = true;
 
     Transform _defaultSlot;
     bool _snappedToSlot = false;
@@ -116,8 +132,8 @@ public class SnapToPoint : NetworkBehaviour
             transform.position = closestSnapPoint.position;
             transform.rotation = _originalRotation;
 
-            if (!_snappedToSlot && !_checkPending && gameManager != null &&
-                closestSnapPoint == gameManager.slot)
+            if (!_snappedToSlot && !_checkPending && taskSlot != null &&
+                closestSnapPoint == taskSlot)
             {
                 _snappedToSlot = true;
                 _checkPending = true;
@@ -128,34 +144,67 @@ public class SnapToPoint : NetworkBehaviour
 
     void RunCheck()
     {
-  
         _checkPending = false;
+
         LetterBox lb = GetComponentInChildren<LetterBox>();
-        if (lb == null) return;
+        if (lb == null)
+        {
+            if (verbosePlacement)
+                Debug.Log("[CubeQuest/Place] no LetterBox on this cube - cannot judge.", this);
+            return;
+        }
 
-        bool correct = gameManager.IsCorrectLetter(lb.letter, lb.meshName, lb.colorName, out bool cMatch, out bool mMatch, out bool lMatch);
+        if (CQSessionState.Instance == null ||
+            !CQSessionState.Instance.TryGetCurrentSpec(out LevelSpec spec))
+        {
+            // No level loaded - free play, a tutorial, or the set ran out.
+            if (verbosePlacement)
+                Debug.Log($"[CubeQuest/Place] dropped '{lb.letter}' but no level spec is loaded " +
+                          "(free play, tutorial, or the set ran out) - not judged.", this);
 
-        if (correct)
+            _snappedToSlot = false;
+            return;
+        }
+
+        MatchResult result = TaskRules.Judge(lb.letter, lb.colorName, lb.meshName, spec);
+
+        if (verbosePlacement)
+            Debug.Log($"[CubeQuest/Place] got letter='{lb.letter}' colour='{lb.colorName}' mesh='{lb.meshName}' | " +
+                      $"wanted letter='{spec.Letter}' colour='{spec.Color}' mesh='{spec.Mesh}' | " +
+                      $"letter={result.Letter} colour={result.Color} shape={result.Shape} " +
+                      $"=> {(result.All ? "CORRECT" : "WRONG")}", this);
+
+        SessionLogger.Instance?.LogEvent("placement", lb.letter,
+                                         result.All ? "correct" : result.ToString());
+
+        if (result.All)
         {
             ResetHome();
-            TrialManager.Instance?.EndTrial(success: true);
+            TrialRunner.Instance?.EndTrial(true);
 
-            PlayCorrectPlacedRpc(); // broadcasts to host AND client
+            PlayCorrectPlacedRpc();
             JumpSpin();
-            gameManager.ReportCorrect();
+
+            // IsOwner/IsServer are logged because AdvanceLevel writes a
+            // server-authority NetworkVariable. If a client owns this cube,
+            // the write is refused and the level silently will not change -
+            // which looks exactly like a judging failure from the outside.
+            if (verbosePlacement)
+                Debug.Log($"[CubeQuest/Place] calling AdvanceLevel " +
+                          $"(IsOwner={IsOwner}, IsServer={IsServer}, OwnerClientId={OwnerClientId}).", this);
+
+            PhaseDirector.Instance?.AdvanceLevel();
             _snappedToSlot = false;
         }
         else
-        {   
-            if (condition == "A")
-            {
-                if (!lMatch)
-                    PlayWrongPlacedRpc();
-                else if (!cMatch)
-                    PlayWrongColorRpc();
-                else if (!mMatch)
-                    PlayWrongShapeRpc();
-            }
+        {
+            // The old `if (condition == "A")` gate is gone. `condition` was
+            // declared and never assigned, so wrong-placement audio had never
+            // played in any condition.
+            if (!result.Letter) PlayWrongPlacedRpc();
+            else if (!result.Color) PlayWrongColorRpc();
+            else if (!result.Shape) PlayWrongShapeRpc();
+
             Shake();
             _snappedToSlot = false;
         }
@@ -200,6 +249,7 @@ public class SnapToPoint : NetworkBehaviour
             transform.rotation = _originalRotation;
         }
     }
+
     public void JumpSpin(float hopHeight = 0.12f, float hopDuration = 0.45f)
     {
         StartCoroutine(JumpSpinRoutine(hopHeight, hopDuration));
@@ -243,6 +293,7 @@ public class SnapToPoint : NetworkBehaviour
         SendHome();
         isBeingControlled = false;
     }
+
     public void Shake(float duration = 0.5f, float strength = 0.02f, float speed = 60f)
     {
         StartCoroutine(ShakeRoutine(duration, strength, speed));
@@ -282,18 +333,30 @@ public class SnapToPoint : NetworkBehaviour
         SendHome();
         isBeingControlled = false;
     }
+
+    /// <summary>
+    /// A colour disk was hit. If it was the right cube and the disk this level
+    /// asks for, this cube's home slot moves to the matching colour slot.
+    /// </summary>
     public void OnColorHit(string colorName)
     {
-        if (gameManager == null) return;
+        if (CQSessionState.Instance == null ||
+            !CQSessionState.Instance.TryGetCurrentSpec(out LevelSpec spec)) return;
 
         LetterBox lb = GetComponentInChildren<LetterBox>();
         if (lb == null) return;
 
         string color = colorName.ToLower();
-        bool correctLetter = lb.letter == gameManager.targetLetterText.text.Trim();
-        bool correctColor  = gameManager.IsCorrectColor(color);
+        bool correctLetter = TaskRules.LetterMatches(lb.letter, spec);
 
-        Debug.Log($"[ColorHit] {lb.letter} hit by {color} — letter ok: {correctLetter}, color ok: {correctColor}");
+        // IsTargetColor, not ColorMatches: this asks "is this the disk the
+        // level wants", which is false on a grey level. ColorMatches judges a
+        // placement and passes anything when the target is grey.
+        bool correctColor = TaskRules.IsTargetColor(color, spec);
+
+        if (verbosePlacement)
+            Debug.Log($"[CubeQuest/Place] colour disk '{color}' hit by '{lb.letter}' | " +
+                      $"correctLetter={correctLetter} correctColour={correctColor}", this);
 
         if (correctLetter && correctColor)
             SetHomeSlotRpc(color);
@@ -305,21 +368,21 @@ public class SnapToPoint : NetworkBehaviour
         Transform slot = GetColorSlot(colorName);
         if (slot == null)
         {
-            Debug.LogWarning($"[ColorHit] No slot for color '{colorName}', home unchanged.");
+            Debug.LogWarning($"[SnapToPoint] No slot for colour '{colorName}', home unchanged.", this);
             return;
         }
+
         assignedSlot = slot;
-        Debug.Log($"[ColorHit] {name} home slot is now {slot.name}");
     }
 
     Transform GetColorSlot(string colorName)
     {
         switch (colorName)
         {
-            case "red":   return redSlot;
+            case "red": return redSlot;
             case "green": return greenSlot;
-            case "blue":  return blueSlot;
-            default:      return null;
+            case "blue": return blueSlot;
+            default: return null;
         }
     }
 

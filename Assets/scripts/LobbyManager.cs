@@ -26,7 +26,7 @@ public class LobbyManager : NetworkBehaviour
             // Only the host should ever see this button
             if (IsHost && enterButton != null)
                 enterButton.SetActive(truecurrent >= 2);
-        }      */
+        }*/
     }
 
     public override void OnNetworkDespawn()

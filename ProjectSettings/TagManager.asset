@@ -45,6 +45,7 @@ TagManager:
   - QDSUIToggleCheckboxRadio
   - QDSUIToggleThumbnail
   - SamplesInfoPanel
+  - Slot
   layers:
   - Default
   - TransparentFX
@@ -52,7 +53,7 @@ TagManager:
   - 
   - Water
   - UI
-  - 
+  - ShelfVolume
   - 
   - 
   - 

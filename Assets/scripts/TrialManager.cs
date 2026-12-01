@@ -14,6 +14,7 @@ public class TrialManager : MonoBehaviour
     public GameObject colorslot;
     public ArmGuideCubeToItsSlot armGuide;
     public SoundStateMachine stateMachine;
+    public ParticipantStateTracker stateTracker;
 
     // ── Arm Guide Targets ─────────────────────────────────────────────────
     [Header("Disks")]
@@ -70,6 +71,12 @@ public class TrialManager : MonoBehaviour
         _targetLetter = targetLetter;
         _currentLevelIndex = level;
 
+        // Trial boundary: mark it, and re-snapshot every tracked object so each
+        // trial's object trace starts from a known layout rather than inheriting
+        // whatever the last one left behind.
+        SessionLogger.Instance?.LogEvent("trial_start", targetLetter, "", level);
+        SessionLogger.Instance?.ForceObjectSnapshot();
+
         ResetConditionAState();
         ResetGuideConditionState();
 
@@ -121,6 +128,10 @@ public class TrialManager : MonoBehaviour
 
     public void EndTrial(bool success)
     {
+        // Logged before anything is torn down, while _targetLetter is still valid.
+        SessionLogger.Instance?.LogEvent("trial_end", _targetLetter, success ? "success" : "fail");
+
+        if (success && stateTracker != null) stateTracker.ResetGrabWindow();
         _trialActive = false;
         ResetConditionAState();
         ResetGuideConditionState();
@@ -240,6 +251,16 @@ public class TrialManager : MonoBehaviour
 
         if (desiredStage != _currentStage || grabChanged)
         {
+            // Must be logged before the two assignments below: they overwrite
+            // the stage being left and how long was spent in it. The inner
+            // check is because this block also fires on a grab change alone,
+            // when the stage itself has not moved.
+            if (desiredStage != _currentStage)
+            {
+                SessionLogger.Instance?.LogEvent("guide_stage", desiredStage.ToString(),
+                                                 _currentStage.ToString(), _timeInStage);
+            }
+
             _currentStage = desiredStage;
             _timeInStage = 0f;
             _isShowing = false;
@@ -256,7 +277,7 @@ public class TrialManager : MonoBehaviour
             {
                 _pulsing = false;
                 _jumping = false;
-                StopCoroutine("JumpShakeLoop");
+
 
                 if (lb != null && lb.letter == _targetLetter)
                 {
@@ -285,6 +306,12 @@ public class TrialManager : MonoBehaviour
         if (isA != _wasA)
         {
             _wasA = isA;
+
+            // Redundant with the is_a column in the motion stream, but finding a
+            // toggle in the event file is a filter rather than a diff across
+            // thirty rows a second.
+            SessionLogger.Instance?.LogEvent("condition", "A", isA ? "on" : "off");
+
             if (isA)
             {
                 if (stateMachine != null) stateMachine.StartLevel(_currentLevelIndex);
@@ -301,6 +328,10 @@ public class TrialManager : MonoBehaviour
         {
             _wasB1 = isB1;
             _wasB2 = isB2;
+
+            SessionLogger.Instance?.LogEvent("condition", "B",
+                                             isB2 ? "B2" : isB1 ? "B1" : "off");
+
             _isShowing = false;
             if (armGuide != null) armGuide.Hide();
         }
@@ -311,7 +342,7 @@ public class TrialManager : MonoBehaviour
         _pulsing = false;
         _jumping = false;
         StopCoroutine("PulseLoop");
-        StopCoroutine("JumpShakeLoop");
+
 
         if (colorslot != null) colorslot.SetActive(true);
 
@@ -352,7 +383,7 @@ public class TrialManager : MonoBehaviour
             _pulsing = true;
             _jumping = true;
             StartCoroutine(PulseLoop());
-            StartCoroutine(JumpShakeLoop());
+
         }
     }
 
@@ -442,60 +473,5 @@ public class TrialManager : MonoBehaviour
         }
     }
 
-    IEnumerator JumpShakeLoop()
-    {
-        if (_currentTargetBlock == null) yield break;
 
-        // Only the machine that currently owns this block should drive its
-        // position — otherwise NetworkTransform overrides this on the
-        // non-owning machine.
-        NetworkObject netObj = _currentTargetBlock.GetComponent<NetworkObject>();
-        if (netObj != null && !netObj.IsOwner)
-        {
-            yield break;
-        }
-
-        float jumpHeight = 0.05f;
-        float jumpSpeed = 2f;
-
-        _currentTargetBlock.isBeingControlled = true;
-
-        Rigidbody rb = _currentTargetBlock.GetComponent<Rigidbody>();
-        if (rb != null)
-        {
-            rb.useGravity = false;
-            rb.linearVelocity = Vector3.zero;
-            rb.angularVelocity = Vector3.zero;
-        }
-
-        while (_jumping)
-        {
-            bool isGrabbed = _currentTargetBlock._grabbable != null &&
-                            _currentTargetBlock._grabbable.GrabPoints != null &&
-                            _currentTargetBlock._grabbable.GrabPoints.Count > 0;
-
-            if (isGrabbed)
-            {
-                _currentTargetBlock.isBeingControlled = false;
-                if (rb != null) rb.useGravity = true;
-                yield break;
-            }
-
-            if (rb != null)
-            {
-                rb.linearVelocity = Vector3.zero;
-                rb.angularVelocity = Vector3.zero;
-            }
-
-            float t = Time.time * jumpSpeed;
-            float yOffset = Mathf.Abs(Mathf.Sin(t)) * jumpHeight;
-            _currentTargetBlock.transform.position = _currentTargetBlock.assignedSlot.position + Vector3.up * yOffset;
-
-            yield return null;
-        }
-
-        if (rb != null) rb.useGravity = true;
-        _currentTargetBlock.isBeingControlled = false;
-        _currentTargetBlock.transform.position = _currentTargetBlock.assignedSlot.position;
-    }
 }
