@@ -22,61 +22,40 @@ public class AdminDashboardController : NetworkBehaviour
     [SerializeField] private LevelSet setP2;
     [SerializeField] private LevelSet setP3;
 
-    [Header("Tutorials")]
-    [SerializeField] private FirstTutorial tut1;
-    [SerializeField] private SecondTutorial tut2;
-    [SerializeField] private ThirdTutorial tut3;
-
-    // ── conditions ────────────────────────────────────────────────────────
-    // B1 and B2 are mutually exclusive; SessionState enforces that, so these
-    // no longer have to clear the other one by hand.
-
-    public void ToggleA()
-    {
-        if (!Ready()) return;
-        state.ToggleA();
-    }
-
-    public void ToggleB1()
-    {
-        if (!Ready()) return;
-        state.ToggleB1();
-    }
-
-    public void ToggleB2()
-    {
-        if (!Ready()) return;
-        state.ToggleB2();
-    }
+    // No condition toggles: A, B1 and B2 are switched by the intervention
+    // ladder only. No level jump either: levels advance on a correct placement.
 
     // ── tutorials ─────────────────────────────────────────────────────────
     // The phase change locks the cubes on both machines; the tutorial unlocks
-    // them itself when its timeline hands over.
+    // them itself when its timeline hands over. The timeline is started on
+    // EVERY machine (CQSessionState.RequestTutorial) - calling tutN.Play()
+    // here ran it only on this host-only dashboard, so the participant saw
+    // no demo and heard no narration.
 
     public void StartT1()
     {
         if (!Ready()) return;
         director.BeginTutorial();
-        tut1.Play();
+        state.RequestTutorial(1);   // runs on every machine, not just this host-only one
     }
 
     public void StartT2()
     {
         if (!Ready()) return;
         director.BeginTutorial();
-        tut2.Play();
+        state.RequestTutorial(2);   // runs on every machine, not just this host-only one
     }
 
     public void StartT3()
     {
         if (!Ready()) return;
         director.BeginTutorial();
-        tut3.Play();
+        state.RequestTutorial(3);   // runs on every machine, not just this host-only one
     }
 
     // ── protocols ─────────────────────────────────────────────────────────
     // One call each. BeginTrials sets the phase, loads the set, starts at
-    // level 0 and plays the set's start cue.
+    // level 0.
 
     public void StartS1()
     {
@@ -94,27 +73,6 @@ public class AdminDashboardController : NetworkBehaviour
     {
         if (!Ready()) return;
         director.BeginTrials(setP3);
-    }
-
-    // ── level jump ────────────────────────────────────────────────────────
-
-    public void ChangeLevel(GameObject poked)
-    {
-        if (!Ready()) return;
-
-        if (poked == null)
-        {
-            Debug.LogWarning("[Dashboard] ChangeLevel called with a null GameObject.", this);
-            return;
-        }
-
-        if (!TryGetNumberFromChildText(poked, out int levelNumber))
-        {
-            Debug.LogWarning($"[Dashboard] No number readable from '{poked.name}'.", this);
-            return;
-        }
-
-        director.GoToLevel(levelNumber - 1);
     }
 
     // ── logging controls ──────────────────────────────────────────────────
@@ -142,12 +100,5 @@ public class AdminDashboardController : NetworkBehaviour
         }
 
         return true;
-    }
-
-    private bool TryGetNumberFromChildText(GameObject obj, out int number)
-    {
-        number = -1;
-        TMP_Text tmp = obj.GetComponent<TMP_Text>();
-        return tmp != null && int.TryParse(tmp.text.Trim(), out number);
     }
 }

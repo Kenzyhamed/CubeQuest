@@ -30,6 +30,10 @@ public class CubeReleaseReporter : MonoBehaviour
     private HoverTarget _hoverTarget;
     private bool _held;
 
+    // The object that actually moves when grabbed. Passed to the tracker so it
+    // can tell which hand took the cube and match the release back to it.
+    private Transform CubeTransform => grabbable != null ? grabbable.transform : transform;
+
     // Explicit override first, then the HoverTarget, then the object name.
     // Taking it from the HoverTarget is what makes the two event streams
     // joinable without anyone having to type the same string twice.
@@ -78,7 +82,7 @@ public class CubeReleaseReporter : MonoBehaviour
 
         // Hidden while held (e.g. on a level change): don't leave the tracker
         // thinking a cube is still in hand.
-        if (_held && tracker != null) tracker.NotifyGrabCancelled();
+        if (_held && tracker != null) tracker.NotifyGrabCancelled(CubeTransform);
         _held = false;
     }
 
@@ -87,11 +91,17 @@ public class CubeReleaseReporter : MonoBehaviour
         // Grab and release are logged as a pair, so grab-to-release duration per
         // cube falls straight out of the event file - a reasonable proxy for
         // hesitation. Only the release feeds the random-grab counter.
+
+        // The observer (multiplayer host) is not the participant: their own
+        // grabs are neither logged nor counted. ObserverMode stops them
+        // grabbing at all; this is the backstop.
+        if (SessionLogger.ObserverHere) return;
+
         if (evt.Type == PointerEventType.Select)
         {
             SessionLogger.Instance?.LogEvent("grab", CubeId);
             _held = true;
-            if (tracker != null) tracker.NotifyGrab();
+            if (tracker != null) tracker.NotifyGrab(CubeTransform);
             return;
         }
 
@@ -99,7 +109,7 @@ public class CubeReleaseReporter : MonoBehaviour
         {
             // Cancel also fires for pointers that were only hovering - only
             // undo the hold count if this cube was actually grabbed.
-            if (_held && tracker != null) tracker.NotifyGrabCancelled();
+            if (_held && tracker != null) tracker.NotifyGrabCancelled(CubeTransform);
             _held = false;
             return;
         }
@@ -109,6 +119,6 @@ public class CubeReleaseReporter : MonoBehaviour
 
         SessionLogger.Instance?.LogEvent("release", CubeId);
 
-        if (tracker != null) tracker.NotifyRelease();
+        if (tracker != null) tracker.NotifyRelease(CubeTransform);
     }
 }

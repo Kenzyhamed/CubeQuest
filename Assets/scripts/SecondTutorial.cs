@@ -1,12 +1,16 @@
 using UnityEngine;
 using TMPro;
 using System.Collections;
+using Pose = ArmGuideCubeToItsSlot.Pose;
 
 public class SecondTutorial : MonoBehaviour
 {
     [Header("Audio")]
     public AudioSource audioSource;
     public AudioClip introVoiceover;
+    [Tooltip("Optional. Played after the narration ends, before practice starts. " +
+             "Practice waits for it to finish; cubes stay locked while it plays.")]
+    public AudioClip beforePracticeClip;
 
     [Header("Target Display")]
     public GameObject targetLetterDisplay;
@@ -20,6 +24,7 @@ public class SecondTutorial : MonoBehaviour
 
     [Header("M Cube")]
     public GameObject mCube;
+    [Tooltip("Seconds the hand takes to carry the M cube from one place to another.")]
     public float moveDuration = 1.5f;
 
     [Header("Disks")]
@@ -28,26 +33,85 @@ public class SecondTutorial : MonoBehaviour
     public Transform greenDisk;
     public Transform colorPanel;
 
+    [Header("Guide Hand")]
+    [Tooltip("The action hand. Blank = found in the scene.")]
+    public ArmGuideCubeToItsSlot armGuide;
+    [Tooltip("Where the hand sits relative to the M cube's centre (metres). Closer " +
+             "than Condition B's (0, -0.1, -0.15), so it looks like it is holding it.")]
+    public Vector3 handOffset = new Vector3(0f, -0.04f, -0.07f);
+
     [Header("Animation")]
     public float slowBlinkInterval = 0.5f;
-    public float jumpPeriod = 0.4f;
-    public float jumpHeight = 0.1f;
+    [Tooltip("Where the cube waits before the hit, relative to the blue slot (metres). " +
+             "The hit moves straight from here into the slot along Z. Flip the sign " +
+             "of Z if it comes from the wrong side.")]
+    public Vector3 hitApproachOffset = new Vector3(0f, 0f, -0.12f);
+    [Tooltip("How much higher than the blue slot the hit happens (metres). The cube " +
+             "is still set down on the slot itself at 0:39.")]
+    public float hitHeight = 0.03f;
+    [Tooltip("How high above the blue disk's surface the cube's centre is when it touches it. " +
+             "Also where it is set down when the M cube has no Blue Slot.")]
+    public float restHeightAboveDisk = 0.04f;
+    [Tooltip("Seconds for the hit: down onto the disk and back up.")]
+    public float hitSeconds = 0.6f;
+    [Tooltip("Seconds the cube sits on the slot before the hand goes and the cube returns.")]
+    public float poseSeconds = 1f;
+    [Tooltip("The colour the M cube turns once it is set down on the blue disk.")]
+    public Color hitColor = Color.blue;
+    [Tooltip("How much of each grab / release motion the hand plays: 0.5 = the first half.")]
+    [Range(0.1f, 1f)] public float motionFraction = 0.5f;
 
-    public TargetManager targetmanager;
-    public TutorialModeController mode;
-    public GameManager gameManager;
-    [SerializeField] private  FreePlayController freeplay;
-    Coroutine _panelBlink, _diskBlink;
+    [Header("Practice")]
+    [Tooltip("The LevelSet practised when the demo ends (tut2).")]
+    [SerializeField] private LevelSet practiceSet;
+
+    [Tooltip("Shows the target shape. Blank = found in the scene.")]
+    [SerializeField] private TargetDisplay targetDisplay;
     float _t0;
+
+    Vector3 _mCubeStartPos;
+    Quaternion _mCubeStartRot;
+    Renderer _mCubeRenderer;
+    Color _mCubeColor;
+    bool _mCubeRecorded;
+
+    // ── abandon ───────────────────────────────────────────────────────────
+    // Any dashboard button abandons whatever is running (PhaseDirector.
+    // AbandonEverything). A tutorial that keeps going would hand over to its
+    // practice set later and hijack whatever was pressed since.
+
+    bool _running;
+    readonly System.Collections.Generic.HashSet<GameObject> _blinkHidden =
+        new System.Collections.Generic.HashSet<GameObject>();
+
+    /// <summary>Stops the timeline and its narration, and undoes the demo's changes.</summary>
+    public void Stop()
+    {
+        if (!_running) return;
+        _running = false;
+        StopAllCoroutines();
+        if (audioSource != null) audioSource.Stop();
+        foreach (GameObject go in _blinkHidden) if (go != null) go.SetActive(true);
+        _blinkHidden.Clear();
+        if (Hand() != null) Hand().Hide();
+        PutMCubeBack();
+        CubeQuestDebug.Log($"[CubeQuest/Tutorial] {GetType().Name} abandoned", this);
+    }
 
     public void Play()
     {
-        freeplay.EndFreePlay();
-        mode.BeginTutorial();
+        Stop();   // pressed again: start over
+        _running = true;
+        // Locked from the first word: not grabbable while the narration plays
+        // (unlocked in RunTimeline once it has finished).
+        PhaseDirector.Instance.SetCubesGrabbable(false);
+        // This timeline runs on every machine (PhaseDirector.OnTutorialRequested);
+        // shared state is changed once, by the server.
+        if (ParticipantMachine.IsServerOrOffline)
+            PhaseDirector.Instance.BeginTutorial();   // also ends free play
         _t0 = Time.time;
 
-        SetDisksVisible(true);
-        SetColorPanel(true);
+        StationVisibility.Instance.ShowStations(colour: true, shape: false, "tutorial 2");
 
         if (audioSource != null && introVoiceover != null)
             audioSource.PlayOneShot(introVoiceover);
@@ -55,54 +119,99 @@ public class SecondTutorial : MonoBehaviour
         StartCoroutine(RunTimeline());
     }
 
+    // Times are seconds from the start of the tutorial (the intro voiceover).
     IEnumerator RunTimeline()
     {
         SetCubePhysicsActive(mCube, true);
         SetTargetLetter("M");
+        RecordMCube();
 
-        // 13s — blue target cube appears behind the letter
-        yield return WaitUntil(13f);
+        // 0:09 the cube behind the target letter turns blue
+        yield return WaitUntil(9f);
         ShowTargetCube();
 
-        // 18s — colour panel starts a slow flash
-        yield return WaitUntil(18f);
-        _panelBlink = StartCoroutine(BlinkLoop(One(colorPanel.gameObject), slowBlinkInterval));
+        // 0:16-0:18 colour panel, then each disk in turn
+        yield return Flash(colorPanel, 16f, 18f);
+        yield return Flash(redDisk, 20f, 22f);
+        yield return Flash(blueDisk, 23f, 25f);
+        yield return Flash(greenDisk, 26f, 28f);
 
-        // 21s — panel stops, red flashes
-        yield return WaitUntil(21f);
-        StopBlink(_panelBlink, One(colorPanel.gameObject));
-        _diskBlink = StartCoroutine(BlinkLoop(One(redDisk.gameObject), slowBlinkInterval));
-
-        // 24s — blue flashes
-        yield return WaitUntil(24f);
-        StopBlink(_diskBlink, One(redDisk.gameObject));
-        _diskBlink = StartCoroutine(BlinkLoop(One(blueDisk.gameObject), slowBlinkInterval));
-
-        // 27s — green flashes
-        yield return WaitUntil(27f);
-        StopBlink(_diskBlink, One(blueDisk.gameObject));
-        _diskBlink = StartCoroutine(BlinkLoop(One(greenDisk.gameObject), slowBlinkInterval));
-
-        // 31s — M cube travels to the blue disk and knocks it
+        // 0:31 the hand appears on the M cube: one grab, then keep hold
         yield return WaitUntil(31f);
-        StopBlink(_diskBlink, One(greenDisk.gameObject));
-        SetCubePhysicsActive(mCube, false);              // park kinematic for scripted motion
-        yield return MoveCube(mCube, blueDisk.position, moveDuration);
-        yield return JumpOnce(blueDisk.gameObject);      // the "hit"
+        TakeMCube();   // its slot stops pulling it home; physics stays on
+        ShowHand(Pose.Idle);
+        yield return HandOnce(Pose.Grab, Pose.KeepHold);
 
-        // 35s — on to the yellow slot
+        // 0:33-0:35 hand and cube move together to just in front of the blue slot, in line with it along Z
+        yield return WaitUntil(33f);
+        if (blueDisk != null)
+            yield return Carry(HitPoint() + hitApproachOffset, Mathf.Max(0.1f, Mathf.Min(moveDuration, 35f - Elapsed())));
+
+        // 0:35 they hit the blue disk along Z, at the blue slot - where it is set down later -
+        // still in keep hold; it turns blue the moment it touches
         yield return WaitUntil(35f);
-        yield return MoveCube(mCube, yellowSlot.transform.position, moveDuration);
-        SetCubePhysicsActive(mCube, true);               // hand it back to physics
+        if (blueDisk != null)
+        {
+            yield return Carry(HitPoint(), hitSeconds * 0.5f);
+            SetMCubeColor(hitColor);
+            yield return Carry(HitPoint() + hitApproachOffset, hitSeconds * 0.5f);
+        }
 
+        // 0:39 back to its own colour, still in keep hold; set down on its blue
+        // slot, one release, the hand goes neutral, and the cube turns blue
+        yield return WaitUntil(39f);
+        SetMCubeColor(_mCubeColor);
+        if (blueDisk != null)
+            yield return Carry(BlueRestPoint(), hitSeconds);
+        yield return ReleaseOnto(BlueRestPoint());   // the blue slot holds it, as in a trial
+        SetMCubeColor(hitColor);
+
+        // 0:42 one grab, keep hold, hand and cube to the slot, one release
         yield return WaitUntil(42f);
-        mode.SetCubesGrabbable(true);
-        targetmanager.SetTargetsTut2();
+        yield return HandOnce(Pose.Grab, Pose.KeepHold);
+        if (yellowSlot != null)
+            yield return Carry(YellowPoint(), moveDuration);
+        yield return ReleaseOnto(yellowSlot != null ? YellowPoint() : mCube.transform.position);
+
+        // The cube sits on the slot a moment, the hand goes, and the cube
+        // returns to its own slot for the rest of the audio.
+        yield return new WaitForSeconds(poseSeconds);
+        if (Hand() != null) Hand().Hide();
+        PutMCubeBack();
+
+        // The cubes stay locked until the narration has finished speaking,
+        // then the closing clip, if any.
+        while (audioSource != null && audioSource.isPlaying) yield return null;
+        if (audioSource != null && beforePracticeClip != null)
+        {
+            audioSource.PlayOneShot(beforePracticeClip);
+            while (audioSource.isPlaying) yield return null;
+        }
+        _running = false;   // finished: handing over to practice is not abandoning
+        PhaseDirector.Instance.SetCubesGrabbable(true);
+        StartPractice();
     }
+
+    // The demo is over: practise the tut2 levels as ordinary trials - judged,
+    // celebrated, advanced, logged, and with the intervention ladder running.
+    void StartPractice()
+    {
+        if (!ParticipantMachine.IsServerOrOffline) return;   // once, by the server
+        if (practiceSet != null) PhaseDirector.Instance.BeginTrials(practiceSet);
+        else PhaseDirector.Instance.BeginTrials("tut2");   // by name, if the field is unassigned
+    }
+
+    TargetDisplay Display()
+    {
+        if (targetDisplay == null) targetDisplay = FindFirstObjectByType<TargetDisplay>(FindObjectsInactive.Include);
+        return targetDisplay;
+    }
+
+    float Elapsed() => Time.time - _t0;
 
     IEnumerator WaitUntil(float secondsFromStart)
     {
-        while (Time.time - _t0 < secondsFromStart) yield return null;
+        while (Elapsed() < secondsFromStart) yield return null;
     }
 
     // ── Target letter ────────────────────────────────────────────────────
@@ -121,8 +230,8 @@ public class SecondTutorial : MonoBehaviour
     // ── Target cube ──────────────────────────────────────────────────────
     void ShowTargetCube()
     {
-        // GameManager owns the mesh and its per-shape scale.
-        if (gameManager != null) gameManager.UpdateMesh("cube");
+        // TargetDisplay owns the mesh and its per-shape scale.
+        if (Display() != null) Display().SetMesh("cube");
 
         if (targetCube == null) return;
 
@@ -132,26 +241,22 @@ public class SecondTutorial : MonoBehaviour
         if (r != null) r.material.color = targetCubeColor;
     }
 
-    GameObject[] One(GameObject go)
+    // ── Flash ────────────────────────────────────────────────────────────
+    // Waits for 'from', flashes until 'to', and leaves the object showing.
+    IEnumerator Flash(Transform target, float from, float to)
     {
-        return new GameObject[] { go };
-    }
+        yield return WaitUntil(from);
+        if (target == null) yield break;
 
-    // ── Blink helpers ────────────────────────────────────────────────────
-    IEnumerator BlinkLoop(GameObject[] objects, float interval)
-    {
-        while (true)
+        GameObject[] objects = { target.gameObject };
+        bool visible = true;
+        while (Elapsed() < to)
         {
-            SetActiveAll(objects, false);
-            yield return new WaitForSeconds(interval);
-            SetActiveAll(objects, true);
-            yield return new WaitForSeconds(interval);
+            visible = !visible;
+            SetActiveAll(objects, visible);
+            float next = Mathf.Min(Time.time + slowBlinkInterval, _t0 + to);
+            while (Time.time < next) yield return null;
         }
-    }
-
-    void StopBlink(Coroutine blink, GameObject[] objects)
-    {
-        if (blink != null) StopCoroutine(blink);
         SetActiveAll(objects, true);
     }
 
@@ -160,75 +265,188 @@ public class SecondTutorial : MonoBehaviour
         if (objects == null) return;
         foreach (GameObject go in objects)
         {
+            if (go != null) { if (active) _blinkHidden.Remove(go); else _blinkHidden.Add(go); }
             if (go != null) go.SetActive(active);
         }
     }
 
-    // ── Bounce helpers ──────────────────────────────────────────────────
-    // Driven by local elapsed time, not Time.time, so every bounce starts and
-    // ends flat instead of snapping to a mid-arc height on the first frame.
-    IEnumerator BounceLoop(GameObject cube, float duration)
-    {
-        if (cube == null) yield break;
+    // ── Hand ─────────────────────────────────────────────────────────────
+    // Local visuals on every machine, like the rest of the timeline.
 
-        Vector3 basePos = cube.transform.position;
+    ArmGuideCubeToItsSlot Hand()
+    {
+        if (armGuide == null) armGuide = FindFirstObjectByType<ArmGuideCubeToItsSlot>(FindObjectsInactive.Include);
+        return armGuide;
+    }
+
+    void ShowHand(Pose pose)
+    {
+        if (Hand() != null && mCube != null) Hand().ShowPose(pose, mCube.transform.position, handOffset);
+    }
+
+    // One grab / release motion, then hold 'then'.
+    // A grab takes hold of the cube as it starts; a release lets go as it ends.
+    IEnumerator HandOnce(Pose pose, Pose then)
+    {
+        if (pose == Pose.Grab) HoldMCube();
+        if (Hand() != null) yield return Hand().PlayOnce(pose, then, motionFraction);
+        if (pose == Pose.Release) LetGoOfMCube();
+    }
+
+    // Above the blue disk's visible surface. Its transform's pivot is not on
+    // the disk, so it is measured from the disk's mesh.
+    Vector3 AboveBlue(float height)
+    {
+        Renderer r = blueDisk.GetComponentInChildren<Renderer>();
+        Vector3 top = r != null ? r.bounds.center + Vector3.up * r.bounds.extents.y : blueDisk.position;
+        return top + Vector3.up * height;
+    }
+
+    // The hit: in line with the blue slot, a little higher.
+    Vector3 HitPoint() => BlueRestPoint() + Vector3.up * hitHeight;
+
+    // Where the M cube sits once coloured blue: its own Blue Slot, as in a trial.
+    Vector3 BlueRestPoint()
+    {
+        SnapToPoint snap = MCubeSnap();
+        if (snap != null && snap.blueSlot != null) return snap.SnapPosition(snap.blueSlot);
+        return AboveBlue(restHeightAboveDisk);
+    }
+
+    // Moves the M cube's hold point; FixedUpdate keeps the body on it. Owner
+    // only - anyone else's writes fight its NetworkTransform. The hand follows
+    // the cube on every machine.
+    IEnumerator Carry(Vector3 to, float duration)
+    {
+        if (mCube == null) yield break;
+        Vector3 from = _holdAt ?? mCube.transform.position;
         float elapsed = 0f;
 
         while (elapsed < duration)
         {
-            float yOffset = Mathf.Abs(Mathf.Sin(Mathf.PI * elapsed / jumpPeriod)) * jumpHeight;
-            cube.transform.position = basePos + Vector3.up * yOffset;
+            _holdAt = Vector3.Lerp(from, to, elapsed / duration);
+            if (Hand() != null) Hand().MoveTo(_holdAt.Value);
             elapsed += Time.deltaTime;
             yield return null;
         }
 
-        cube.transform.position = basePos;
+        _holdAt = to;
+        if (Hand() != null) Hand().MoveTo(to);
     }
 
-    IEnumerator JumpOnce(GameObject cube)
+    // ── M cube ───────────────────────────────────────────────────────────
+
+    void RecordMCube()
     {
-        yield return BounceLoop(cube, jumpPeriod);
+        if (mCube == null) return;
+        _mCubeStartPos = mCube.transform.position;
+        _mCubeStartRot = mCube.transform.rotation;
+
+        // The visible mesh is the "Visual" child, as the colour disks colour it.
+        Transform visual = mCube.transform.Find("Visual");
+        _mCubeRenderer = visual != null ? visual.GetComponent<Renderer>() : mCube.GetComponentInChildren<Renderer>();
+        if (_mCubeRenderer != null) _mCubeColor = _mCubeRenderer.material.color;
+        _mCubeRecorded = true;
     }
 
-    // ── Movement helper ─────────────────────────────────────────────────
-    IEnumerator MoveCube(GameObject cube, Vector3 targetPosition, float duration)
+    void SetMCubeColor(Color color)
     {
-        if (cube == null) yield break;
+        if (_mCubeRenderer != null) _mCubeRenderer.material.color = color;
+    }
 
-        Vector3 start = cube.transform.position;
-        float elapsed = 0f;
+    SnapToPoint MCubeSnap() => mCube != null ? mCube.GetComponentInChildren<SnapToPoint>() : null;
 
-        while (elapsed < duration)
+    // The target slot, where the cube sits on it as in a trial (bottom on the slot).
+    Vector3 YellowPoint() => MCubeSnap() != null ? MCubeSnap().SnapPosition(yellowSlot.transform) : yellowSlot.transform.position;
+
+    // Physics stays on throughout. What changes:
+    //   - its SnapToPoint stops sending it home, so between moves it stays
+    //     wherever it was put;
+    //   - while the hand holds it, it is kept at the hold point (velocity
+    //     zeroed every physics step), so it does not drop out of the hand.
+    bool _mCubeTaken;
+    Vector3? _holdAt;
+    Quaternion _holdRot;
+
+    void TakeMCube()
+    {
+        if (_mCubeTaken) return;
+        SnapToPoint snap = MCubeSnap();
+        if (snap != null) snap.SnappingSuspended = true;
+        _mCubeTaken = true;
+    }
+
+    void HoldMCube()
+    {
+        if (mCube == null) return;
+        _holdAt = mCube.transform.position;
+        _holdRot = mCube.transform.rotation;
+    }
+
+    void LetGoOfMCube() => _holdAt = null;
+
+    // Released onto a slot: the slot keeps it there, upright, the way a colour
+    // slot and the target slot hold a cube in a trial - until the next grab.
+    IEnumerator ReleaseOnto(Vector3 slotPosition)
+    {
+        if (Hand() != null) yield return Hand().PlayOnce(Pose.Release, Pose.Idle, motionFraction);
+        _holdAt = slotPosition;
+        _holdRot = _mCubeStartRot;
+    }
+
+    void FixedUpdate()
+    {
+        if (!_holdAt.HasValue || mCube == null || !ParticipantMachine.Drives(mCube)) return;
+        Rigidbody rb = mCube.GetComponent<Rigidbody>();
+        if (rb == null) { mCube.transform.SetPositionAndRotation(_holdAt.Value, _holdRot); return; }
+        rb.linearVelocity = Vector3.zero;
+        rb.angularVelocity = Vector3.zero;
+        rb.position = _holdAt.Value;
+        rb.rotation = _holdRot;
+    }
+
+    // Back where it started, in its own colour, and its slot's pull restored.
+    void PutMCubeBack()
+    {
+        _holdAt = null;
+        if (mCube == null || !_mCubeRecorded) return;
+        SetMCubeColor(_mCubeColor);
+
+        // Move the Rigidbody as well as the transform: a live, interpolated
+        // body overwrites a transform-only move.
+        if (ParticipantMachine.Drives(mCube))
         {
-            cube.transform.position = Vector3.Lerp(start, targetPosition, elapsed / duration);
-            elapsed += Time.deltaTime;
-            yield return null;
+            Rigidbody rb = mCube.GetComponent<Rigidbody>();
+            mCube.transform.SetPositionAndRotation(_mCubeStartPos, _mCubeStartRot);
+            if (rb != null)
+            {
+                rb.position = _mCubeStartPos;
+                rb.rotation = _mCubeStartRot;
+                rb.linearVelocity = Vector3.zero;
+                rb.angularVelocity = Vector3.zero;
+            }
+            Physics.SyncTransforms();
         }
 
-        cube.transform.position = targetPosition;
+        if (_mCubeTaken)
+        {
+            SnapToPoint snap = MCubeSnap();
+            if (snap != null) snap.SnappingSuspended = false;
+            _mCubeTaken = false;
+        }
     }
 
     // Transform-driven animation fights a Rigidbody, so the cube is parked
     // kinematic for the scripted part of the demo.
     void SetCubePhysicsActive(GameObject cube, bool active)
     {
-        if (cube == null) return;
+        if (cube == null || !ParticipantMachine.Drives(cube)) return;
         Rigidbody rb = cube.GetComponent<Rigidbody>();
         if (rb == null) return;
         rb.isKinematic = !active;
-        if (active) rb.WakeUp();
-    }
-
-    // ── Visibility helpers ───────────────────────────────────────────────
-    void SetDisksVisible(bool visible)
-    {
-        if (redDisk != null) redDisk.gameObject.SetActive(visible);
-        if (blueDisk != null) blueDisk.gameObject.SetActive(visible);
-        if (greenDisk != null) greenDisk.gameObject.SetActive(visible);
-    }
-
-    void SetColorPanel(bool visible)
-    {
-        if (colorPanel != null) colorPanel.gameObject.SetActive(visible);
+        if (!active) return;
+        rb.linearVelocity = Vector3.zero;   // no leftover fling from the scripted move
+        rb.angularVelocity = Vector3.zero;
+        rb.WakeUp();
     }
 }

@@ -48,6 +48,20 @@ public class CQSessionState : NetworkBehaviour
     private readonly NetworkVariable<bool> _isB2 = new NetworkVariable<bool>(
         false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
+    // The ladder's last rung: show "communication partner" in the participant's view.
+    private readonly NetworkVariable<bool> _partner = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    // Why the last load happened. Written with _loadGeneration, declared before it.
+    private readonly NetworkVariable<LevelLoadKind> _loadKind = new NetworkVariable<LevelLoadKind>(
+        LevelLoadKind.Advance, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    // Bumped by every protocol start and level jump, even to the level already
+    // showing (S1 at level 0, then S2, is still level 0). Declared LAST, so
+    // when it arrives the set and level written with it have already landed.
+    private readonly NetworkVariable<int> _loadGeneration = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
     // ── reads ─────────────────────────────────────────────────────────────
 
     public SessionPhase Phase => _phase.Value;
@@ -55,6 +69,9 @@ public class CQSessionState : NetworkBehaviour
     public bool IsA => _isA.Value;
     public bool IsB1 => _isB1.Value;
     public bool IsB2 => _isB2.Value;
+
+    /// <summary>The "communication partner" display is up (InterventionLadder rung 4).</summary>
+    public bool IsPartnerShown => _partner.Value;
 
     public LevelSet ActiveSet =>
         _setIndex.Value >= 0 && _setIndex.Value < availableSets.Length
@@ -97,8 +114,15 @@ public class CQSessionState : NetworkBehaviour
 
     public event Action<SessionPhase, SessionPhase> PhaseChanged;
     public event Action<int, int> LevelChanged;
+
+    /// <summary>
+    /// A level must be (re)loaded: a protocol was started or a level chosen -
+    /// raised even when the level index did not change. Every machine.
+    /// </summary>
+    public event Action<int, LevelLoadKind> LevelLoadRequested;
     public event Action ConditionsChanged;
     public event Action LevelSetChanged;
+    public event Action<bool> PartnerChanged;
 
     // ── status (read only) ────────────────────────────────────────────────
     // The NetworkVariables above are private, so nothing would show in the
@@ -146,6 +170,8 @@ public class CQSessionState : NetworkBehaviour
         _isA.OnValueChanged += OnConditionValueChanged;
         _isB1.OnValueChanged += OnConditionValueChanged;
         _isB2.OnValueChanged += OnConditionValueChanged;
+        _partner.OnValueChanged += OnPartnerValueChanged;
+        _loadGeneration.OnValueChanged += OnLoadGenerationChanged;
 
         MirrorStatus();
     }
@@ -158,6 +184,8 @@ public class CQSessionState : NetworkBehaviour
         _isA.OnValueChanged -= OnConditionValueChanged;
         _isB1.OnValueChanged -= OnConditionValueChanged;
         _isB2.OnValueChanged -= OnConditionValueChanged;
+        _partner.OnValueChanged -= OnPartnerValueChanged;
+        _loadGeneration.OnValueChanged -= OnLoadGenerationChanged;
     }
 
     // NetworkBehaviour declares OnDestroy as virtual, so this has to override
@@ -183,6 +211,12 @@ public class CQSessionState : NetworkBehaviour
         LevelChanged?.Invoke(previous, current);
     }
 
+    private void OnLoadGenerationChanged(int previous, int current)
+    {
+        Say($"load {current} ({_loadKind.Value}): level {_level.Value} (set {debugSet})");
+        LevelLoadRequested?.Invoke(_level.Value, _loadKind.Value);
+    }
+
     private void OnSetValueChanged(int previous, int current)
     {
         MirrorStatus();
@@ -197,9 +231,15 @@ public class CQSessionState : NetworkBehaviour
         ConditionsChanged?.Invoke();
     }
 
+    private void OnPartnerValueChanged(bool previous, bool current)
+    {
+        Say($"communication partner -> {(current ? "shown" : "hidden")}");
+        PartnerChanged?.Invoke(current);
+    }
+
     private void Say(string message)
     {
-        if (verboseLogging) Debug.Log($"[CubeQuest/State] {message}", this);
+        if (verboseLogging) CubeQuestDebug.Log($"[CubeQuest/State] {message}", this);
     }
 
     // ── writes ────────────────────────────────────────────────────────────
@@ -215,14 +255,25 @@ public class CQSessionState : NetworkBehaviour
     [Rpc(SendTo.Server)]
     private void SetPhaseRpc(SessionPhase phase) => _phase.Value = phase;
 
-    public void SetLevel(int index)
+    /// <summary>
+    /// Go to a level. jump: the dashboard chose it - whatever is running is
+    /// abandoned. Otherwise an advance after a correct placement.
+    /// </summary>
+    public void SetLevel(int index, bool jump = false)
     {
-        if (IsServer) _level.Value = index;
-        else SetLevelRpc(index);
+        if (IsServer) ApplyLevel(index, jump);
+        else SetLevelRpc(index, jump);
     }
 
     [Rpc(SendTo.Server)]
-    private void SetLevelRpc(int index) => _level.Value = index;
+    private void SetLevelRpc(int index, bool jump) => ApplyLevel(index, jump);
+
+    private void ApplyLevel(int index, bool jump)
+    {
+        _level.Value = index;
+        _loadKind.Value = jump ? LevelLoadKind.Jump : LevelLoadKind.Advance;
+        _loadGeneration.Value++;
+    }
 
     /// <summary>Load a protocol and start it at level 0.</summary>
     public void SetLevelSet(int setIndex)
@@ -244,6 +295,8 @@ public class CQSessionState : NetworkBehaviour
     {
         _setIndex.Value = setIndex;
         _level.Value = 0;
+        _loadKind.Value = LevelLoadKind.ProtocolStart;
+        _loadGeneration.Value++;
     }
 
     /// <summary>
@@ -273,6 +326,67 @@ public class CQSessionState : NetworkBehaviour
         return -1;
     }
 
+    /// <summary>The LevelSet at this index in Available Sets, or null.</summary>
+    public LevelSet SetAt(int index) =>
+        index >= 0 && index < availableSets.Length ? availableSets[index] : null;
+
+    /// <summary>
+    /// Raised on every machine when a RandomGrab break starts (true: hide every
+    /// cube) or ends (false: the target cube alone returns). CubeLetterFilter
+    /// listens.
+    /// </summary>
+    public static event Action<bool> CubeBreakChanged;
+
+    public void SetCubeBreak(bool onBreak)
+    {
+        if (IsSpawned) CubeBreakRpc(onBreak);
+        else CubeBreakChanged?.Invoke(onBreak);
+    }
+
+    [Rpc(SendTo.ClientsAndHost)]
+    private void CubeBreakRpc(bool onBreak) => CubeBreakChanged?.Invoke(onBreak);
+
+    /// <summary>
+    /// Raised on every OTHER machine when the participant's machine has placed
+    /// its camera rig in front of the shelves (ShelfPlacer): (rig position,
+    /// rig rotation). The researcher's headset takes the same rig pose, so
+    /// both share one world.
+    /// </summary>
+    public static event Action<Vector3, Quaternion> RigPoseShared;
+
+    public void ShareRigPose(Vector3 position, Quaternion rotation)
+    {
+        if (IsSpawned) RigPoseRpc(position, rotation);
+    }
+
+    [Rpc(SendTo.NotMe)]
+    private void RigPoseRpc(Vector3 position, Quaternion rotation) => RigPoseShared?.Invoke(position, rotation);
+
+    // ── cues and tutorials, played on every machine ───────────────────────
+    // Triggered once, by whichever machine decides; run on each machine
+    // locally. Use CueAudio rather than BroadcastCue directly.
+
+    public void BroadcastCue(CueKind kind, string key, int index) => PlayCueRpc(kind, key ?? "", index);
+
+    [Rpc(SendTo.ClientsAndHost)]
+    private void PlayCueRpc(CueKind kind, string key, int index) => CueAudio.Receive(kind, key, index);
+
+    /// <summary>
+    /// Raised on every machine when a tutorial is started (1-3). PhaseDirector
+    /// runs the tutorial's timeline locally on each, so the participant sees
+    /// and hears it - the dashboard that starts it is host-only.
+    /// </summary>
+    public static event Action<int> TutorialStartRequested;
+
+    public void RequestTutorial(int number)
+    {
+        if (IsSpawned) PlayTutorialRpc(number);
+        else TutorialStartRequested?.Invoke(number);
+    }
+
+    [Rpc(SendTo.ClientsAndHost)]
+    private void PlayTutorialRpc(int number) => TutorialStartRequested?.Invoke(number);
+
     public void SetConditions(bool a, bool b1, bool b2)
     {
         if (IsServer) ApplyConditions(a, b1, b2);
@@ -289,9 +403,39 @@ public class CQSessionState : NetworkBehaviour
         _isB2.Value = b2;
     }
 
+    public void SetPartnerShown(bool shown)
+    {
+        if (IsServer) _partner.Value = shown;
+        else SetPartnerShownRpc(shown);
+    }
+
+    [Rpc(SendTo.Server)]
+    private void SetPartnerShownRpc(bool shown) => _partner.Value = shown;
+
+    /// <summary>
+    /// A client's engine event, written into the server's session CSV.
+    /// Use EngineLog.Event rather than calling this directly.
+    /// </summary>
+    public void ForwardEventToServer(string eventName, string target, string detail, float value)
+        => ForwardEventRpc(eventName, target ?? "", detail ?? "", value);
+
+    [Rpc(SendTo.Server)]
+    private void ForwardEventRpc(string eventName, string target, string detail, float value)
+        => SessionLogger.Instance?.LogEvent(eventName, target, detail, value);
+
     // Convenience for the dashboard toggles. B1 and B2 are mutually exclusive.
 
     public void ToggleA() => SetConditions(!IsA, IsB1, IsB2);
     public void ToggleB1() => SetConditions(IsA, !IsB1, false);
     public void ToggleB2() => SetConditions(IsA, false, !IsB2);
+}
+/// <summary>Why a level is being loaded.</summary>
+public enum LevelLoadKind : byte
+{
+    /// <summary>The next level, after a correct placement.</summary>
+    Advance,
+    /// <summary>The dashboard chose a level: abandon what was running.</summary>
+    Jump,
+    /// <summary>A protocol (S1/S2/S3, a tutorial's practice) started at level 0: abandon what was running.</summary>
+    ProtocolStart
 }

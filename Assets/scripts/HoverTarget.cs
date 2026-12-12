@@ -19,7 +19,28 @@ public class HoverTarget : MonoBehaviour
              "and slot, which have no meaningful tag.")]
     [SerializeField] string targetId;
 
+    // The rung-0 prompt clips are not here - see TargetPrompts and
+    // GeneralizationPrompts (spec 3b).
+
     public HoverKind Kind => kind;
+
+    /// <summary>The enabled HoverTarget with this TargetId, or null.</summary>
+    public static HoverTarget Find(string targetId)
+    {
+        foreach (HoverTarget t in All)
+            if (t != null && t.TargetId == targetId) return t;
+        return null;
+    }
+
+    /// <summary>The HoverTarget on a goal transform: itself, a parent, or a child.</summary>
+    public static HoverTarget On(Transform goal)
+    {
+        if (goal == null) return null;
+        HoverTarget t = goal.GetComponent<HoverTarget>();
+        if (t == null) t = goal.GetComponentInParent<HoverTarget>();
+        if (t == null) t = goal.GetComponentInChildren<HoverTarget>();
+        return t;
+    }
 
     /// <summary>
     /// The one name this object goes by in the logs. Explicit field first, then

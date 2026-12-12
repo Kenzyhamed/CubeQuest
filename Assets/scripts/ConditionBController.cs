@@ -36,6 +36,9 @@ public class ConditionBController : MonoBehaviour
         if (state == null) state = CQSessionState.Instance;
     }
 
+    // Disabled while showing: hide, so nothing is left on screen or latched.
+    private void OnDisable() => Hide();
+
     /// <summary>
     /// Called every frame by TrialRunner. Shows the guide once the participant
     /// has been in the same stage past the threshold, and hides it the moment
@@ -55,30 +58,33 @@ public class ConditionBController : MonoBehaviour
             return;
         }
 
+        // The guide can be hidden behind our back (its object disabled and
+        // re-enabled). Trust it over our own flag, or it is never shown again.
+        if (_isShowing && !armGuide.IsShowing) _isShowing = false;
+
         if (_isShowing || timeInStage < thresholdSeconds) return;
 
+        Transform target = TargetFor(stage, spec, targetBlock);
+        if (target == null) return;
+
+        bool atColorOrShape = stage == GuideStage.Color || stage == GuideStage.Shape;
+        ShowAt(target.position, atColorOrShape, isB1, isB2);
+    }
+
+    /// <summary>
+    /// The object the given stage calls for: the target cube, the wanted disk,
+    /// the wanted pad, or the slot. Null for None, or when not assigned.
+    /// Shared with Condition A, so A pulses exactly what B points at.
+    /// </summary>
+    public Transform TargetFor(GuideStage stage, LevelSpec spec, SnapToPoint targetBlock)
+    {
         switch (stage)
         {
-            case GuideStage.Cube:
-                if (targetBlock != null)
-                    ShowAt(targetBlock.transform.position, false, isB1, isB2);
-                break;
-
-            case GuideStage.Color:
-                ShowAtOptional(DiskFor(spec.Color), true, isB1, isB2);
-                break;
-
-            case GuideStage.Shape:
-                ShowAtOptional(PadFor(spec.Mesh), true, isB1, isB2);
-                break;
-
-            case GuideStage.Slot:
-                if (slot != null) ShowAt(slot.position, false, isB1, isB2);
-                break;
-
-            case GuideStage.None:
-            default:
-                break;
+            case GuideStage.Cube: return targetBlock != null ? targetBlock.transform : null;
+            case GuideStage.Color: return DiskFor(spec.Color);
+            case GuideStage.Shape: return PadFor(spec.Mesh);
+            case GuideStage.Slot: return slot;
+            default: return null;
         }
     }
 
@@ -96,19 +102,17 @@ public class ConditionBController : MonoBehaviour
         if (armGuide != null) armGuide.Hide();
     }
 
-    private void ShowAtOptional(Transform target, bool isAtColorOrShape, bool isB1, bool isB2)
-    {
-        if (target == null) return;
-        ShowAt(target.position, isAtColorOrShape, isB1, isB2);
-    }
-
     private void ShowAt(Vector3 position, bool isAtColorOrShape, bool isB1, bool isB2)
     {
         armGuide.Show(position, isAtColorOrShape, isB1, isB2);
         _isShowing = true;
     }
 
-    private Transform DiskFor(string color)
+    // Public as reads for TrialRunner.CurrentGoal. The disks and pads are in
+    // the scene in every condition; B only guides the participant to them.
+    // Null means "no disk for this colour" (grey) or not assigned.
+
+    public Transform DiskFor(string color)
     {
         switch (color)
         {
@@ -119,7 +123,7 @@ public class ConditionBController : MonoBehaviour
         }
     }
 
-    private Transform PadFor(string mesh)
+    public Transform PadFor(string mesh)
     {
         switch (mesh)
         {

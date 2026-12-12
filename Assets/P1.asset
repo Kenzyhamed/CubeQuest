@@ -17,31 +17,42 @@ MonoBehaviour:
   - letter: M
     color: grey
     mesh: cube
+    introClip: {fileID: 0}
   - letter: E
     color: grey
     mesh: cube
+    introClip: {fileID: 0}
   - letter: P
     color: grey
     mesh: cube
+    introClip: {fileID: 0}
   - letter: N
     color: grey
     mesh: cube
+    introClip: {fileID: 0}
   - letter: L
     color: grey
     mesh: cube
+    introClip: {fileID: 0}
   - letter: F
     color: grey
     mesh: cube
+    introClip: {fileID: 0}
   - letter: R
     color: grey
     mesh: cube
+    introClip: {fileID: 0}
   - letter: P
     color: grey
     mesh: cube
+    introClip: {fileID: 0}
   - letter: M
     color: grey
     mesh: cube
+    introClip: {fileID: 0}
   - letter: K
     color: grey
     mesh: cube
+    introClip: {fileID: 0}
   startCue: {fileID: 0}
+  trialInstruction: {fileID: 8300000, guid: 32c9e03dc25f19043b6719abe2b161f9, type: 3}

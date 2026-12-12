@@ -1,199 +1,160 @@
 using System.Collections;
-using Unity.Netcode;
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Serialization;
 
 /// <summary>
-/// Condition A: the visual manipulation. The colour slot pulses and the target
-/// cube shakes once the participant has been idle in the same stage past the
-/// threshold.
+/// Condition A: the objects the participant's current stage calls for pulse
+/// on and off. Nothing else - no shake, no audio.
 ///
-/// Visuals only. Audio is not part of this condition - it plays for everyone,
-/// and lives in TaskAudioController. Nothing here touches SoundStateMachine.
+///   Cube          the target cube
+///   Color/Shape   every colour disk and shape pad still needed - in S3 the
+///                 disk and the pad pulse together, since either may be done
+///                 first; once one is done only the other pulses
+///   Slot          the task slot's visible plate (slotVisual)
 ///
-/// The shake runs in bursts rather than continuously: a cube vibrating without
-/// pause for fifteen seconds stops reading as a prompt and becomes background.
-/// Set Shake Pause Seconds to 0 for continuous.
+/// It follows the stage: let go of the cube and the stage goes back to Cube,
+/// so the cube pulses instead. Same timing as before - nothing pulses until
+/// the participant has been in the stage for the threshold (TrialRunner's
+/// guideThresholdSeconds), and a stage change stops the pulse and restarts
+/// that wait.
 ///
-/// NOTE: TrialManager.StopAllCoroutines() does not reach these coroutines, they
-/// belong to this component. That is why OnTrialStart and OnTrialEnd exist and
-/// must be called.
+/// "Pulse" blinks the objects' renderers, never the GameObjects: switching a
+/// disk or cube off would also switch off its collider, and a hit or a grab
+/// during the off half would be lost.
+///
+/// Visuals only, and local: both machines run it from their own TrialRunner.
 /// </summary>
 public class ConditionAController : MonoBehaviour
 {
     [Header("References")]
-    [Tooltip("The colour slot object that pulses on and off.")]
-    public GameObject colorslot;
-
-    [Header("Shake")]
-    [Tooltip("Sideways travel in metres. 2 cm is visible without looking broken.")]
-    [SerializeField] private float shakeStrength = 0.02f;
-
-    [Tooltip("Oscillations per second, roughly. Higher reads as more urgent.")]
-    [SerializeField] private float shakeSpeed = 60f;
-
-    [Tooltip("How long each burst of shaking lasts.")]
-    [SerializeField] private float shakeBurstSeconds = 0.5f;
-
-    [Tooltip("Quiet gap between bursts. Set to 0 for continuous shaking.")]
-    [SerializeField] private float shakePauseSeconds = 1f;
-
-    [Tooltip("Degrees of twist at the extremes of the shake. 0 for pure sideways.")]
-    [SerializeField] private float shakeTwistDegrees = 6f;
+    [Tooltip("The task slot's visible plate, pulsed at the Slot stage. The Slot " +
+             "transform itself has no renderer. Blank = the Slot transform.")]
+    [FormerlySerializedAs("colorslot")]
+    [SerializeField] private GameObject slotVisual;
 
     [Header("Pulse")]
     [SerializeField] private float pulseOnSeconds = 0.2f;
     [SerializeField] private float pulseOffSeconds = 0.2f;
 
-    private SnapToPoint _target;
-    private bool _pulsing;
-    private bool _shaking;
+    [Header("Status (read only)")]
+    [SerializeField] private string debugPulsing = "-";
 
-    // ── called by TrialManager ───────────────────────────────────────────────
+    private readonly List<Transform> _targets = new List<Transform>(2);
+    private readonly List<Renderer> _pulsed = new List<Renderer>();
+    private Coroutine _pulseRoutine;
 
-    /// <summary>The block the shake should act on. Null is fine.</summary>
-    public void SetTarget(SnapToPoint block)
-    {
-        if (_target != block) StopAll();
-        _target = block;
-    }
+    // ── called by TrialRunner ─────────────────────────────────────────────
 
     public void OnTrialStart() => StopAll();
 
     public void OnTrialEnd() => StopAll();
 
-    /// <summary>Called on the frame A is toggled on or off from the dashboard.</summary>
+    /// <summary>Called on the frame A is toggled on or off.</summary>
     public void OnConditionToggled(bool on)
     {
         if (!on) StopAll();
     }
 
     /// <summary>
-    /// Called every frame while A is on. Starts the idle animation once the
-    /// participant has been in the same stage, hands off, past the threshold.
+    /// Called every frame while A is on. targets are what the current stage
+    /// calls for (TrialRunner builds them with ConditionBController.TargetFor).
     /// </summary>
-    public void Tick(bool isGrabbed, float timeInStage, float thresholdSeconds)
+    public void Tick(GuideStage stage, IReadOnlyList<Transform> targets,
+                     float timeInStage, float thresholdSeconds)
     {
-        bool shouldIdle = !isGrabbed && timeInStage >= thresholdSeconds;
-        if (!shouldIdle || _pulsing || _shaking) return;
+        if (timeInStage < thresholdSeconds) return;
 
-        _pulsing = true;
-        _shaking = true;
-        StartCoroutine(PulseLoop());
-        StartCoroutine(ShakeLoop());
+        if (SameTargets(targets, stage)) return;
+
+        StopAll();
+        for (int i = 0; i < targets.Count; i++)
+        {
+            Transform t = Visual(targets[i], stage);
+            if (t != null && !_targets.Contains(t)) _targets.Add(t);
+        }
+        if (_targets.Count == 0) return;
+
+        _pulseRoutine = StartCoroutine(PulseLoop());
+
+        debugPulsing = $"{Names(_targets)} ({stage})";
+        CubeQuestDebug.Log($"[CubeQuest/ConditionA] pulsing {Names(_targets)} ({stage} stage)", this);
+        // In the session CSV, so "did the slot pulse in this set" is a filter.
+        CQSessionState state = CQSessionState.Instance;
+        string set = state != null && state.ActiveSet != null ? state.ActiveSet.setName : "";
+        SessionLogger.Instance?.LogEvent("condition_a_pulse", stage.ToString(), $"{Names(_targets)} | {set}");
     }
 
-    /// <summary>Stop both animations and put the block back how it was found.</summary>
+    /// <summary>
+    /// The stage changed: stop pulsing. The new stage's objects start once the
+    /// participant has been in it for the threshold.
+    /// </summary>
+    public void OnStageChanged() => StopAll();
+
+    /// <summary>Stop pulsing and leave every object visible, as it was found.</summary>
     public void StopAll()
     {
-        _pulsing = false;
-        _shaking = false;
-        StopAllCoroutines();
+        if (_pulseRoutine != null) StopCoroutine(_pulseRoutine);
+        _pulseRoutine = null;
 
-        if (colorslot != null) colorslot.SetActive(true);
-
-        if (_target != null)
-        {
-            _target.isBeingControlled = false;
-            Rigidbody rb = _target.GetComponent<Rigidbody>();
-            if (rb != null) rb.useGravity = true;
-        }
+        SetPulsed(true);
+        _pulsed.Clear();
+        _targets.Clear();
+        debugPulsing = "-";
     }
 
-    // ── animations ───────────────────────────────────────────────────────────
+    private void OnDisable() => StopAll();
+
+    // ── pulse ─────────────────────────────────────────────────────────────
+
+    // The Slot transform has no renderer; its visible plate is a sibling.
+    private Transform Visual(Transform target, GuideStage stage)
+    {
+        if (stage == GuideStage.Slot && slotVisual != null) return slotVisual.transform;
+        return target;
+    }
+
+    private bool SameTargets(IReadOnlyList<Transform> targets, GuideStage stage)
+    {
+        int count = 0;
+        for (int i = 0; i < targets.Count; i++)
+        {
+            Transform t = Visual(targets[i], stage);
+            if (t == null) continue;
+            if (!_targets.Contains(t)) return false;
+            count++;
+        }
+        return count == _targets.Count;
+    }
 
     private IEnumerator PulseLoop()
     {
-        while (_pulsing)
-        {
-            if (colorslot == null) yield break;
+        // Only renderers that were visible to begin with - a hidden child stays
+        // hidden, and is not switched on by the restore.
+        _pulsed.Clear();
+        foreach (Transform t in _targets)
+            foreach (Renderer r in t.GetComponentsInChildren<Renderer>())
+                if (r.enabled && !_pulsed.Contains(r)) _pulsed.Add(r);
 
-            colorslot.SetActive(false);
+        while (true)
+        {
+            SetPulsed(false);
             yield return new WaitForSeconds(pulseOffSeconds);
-            colorslot.SetActive(true);
+            SetPulsed(true);
             yield return new WaitForSeconds(pulseOnSeconds);
         }
     }
 
-    private IEnumerator ShakeLoop()
+    private void SetPulsed(bool visible)
     {
-        if (_target == null) yield break;
-
-        // Only the machine that owns this block may drive its position -
-        // otherwise NetworkTransform overwrites it on the non-owning machine.
-        NetworkObject netObj = _target.GetComponent<NetworkObject>();
-        if (netObj != null && !netObj.IsOwner) yield break;
-
-        Rigidbody rb = _target.GetComponent<Rigidbody>();
-        Quaternion homeRot = _target.transform.rotation;
-
-        _target.isBeingControlled = true;
-        if (rb != null)
-        {
-            rb.useGravity = false;
-            rb.linearVelocity = Vector3.zero;
-            rb.angularVelocity = Vector3.zero;
-        }
-
-        while (_shaking)
-        {
-            if (IsGrabbed()) break;
-
-            // Read the home position each burst: assignedSlot can be reassigned
-            // mid-trial on colour levels.
-            Vector3 home = _target.assignedSlot != null
-                ? _target.assignedSlot.position
-                : _target.transform.position;
-
-            for (float e = 0f; e < shakeBurstSeconds && _shaking; e += Time.deltaTime)
-            {
-                if (IsGrabbed()) { Settle(rb); yield break; }
-
-                if (rb != null)
-                {
-                    rb.linearVelocity = Vector3.zero;
-                    rb.angularVelocity = Vector3.zero;
-                }
-
-                float side = Mathf.Sin(e * shakeSpeed) * shakeStrength;
-                _target.transform.position = home + _target.transform.right * side;
-
-                if (shakeTwistDegrees > 0f)
-                {
-                    float twist = Mathf.Sin(e * shakeSpeed * 1.3f) * shakeTwistDegrees;
-                    _target.transform.rotation = homeRot * Quaternion.Euler(0f, 0f, twist);
-                }
-
-                yield return null;
-            }
-
-            _target.transform.position = home;
-            _target.transform.rotation = homeRot;
-
-            for (float p = 0f; p < shakePauseSeconds && _shaking; p += Time.deltaTime)
-            {
-                if (IsGrabbed()) { Settle(rb); yield break; }
-                yield return null;
-            }
-        }
-
-        Settle(rb);
+        foreach (Renderer r in _pulsed)
+            if (r != null) r.enabled = visible;
     }
 
-    private bool IsGrabbed()
+    private static string Names(List<Transform> targets)
     {
-        return _target != null &&
-               _target._grabbable != null &&
-               _target._grabbable.GrabPoints != null &&
-               _target._grabbable.GrabPoints.Count > 0;
-    }
-
-    private void Settle(Rigidbody rb)
-    {
-        if (rb != null) rb.useGravity = true;
-        if (_target == null) return;
-
-        _target.isBeingControlled = false;
-        if (_target.assignedSlot != null)
-            _target.transform.position = _target.assignedSlot.position;
+        var names = new string[targets.Count];
+        for (int i = 0; i < targets.Count; i++) names[i] = targets[i].name;
+        return string.Join(" + ", names);
     }
 }

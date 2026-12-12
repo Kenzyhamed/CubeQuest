@@ -9,9 +9,9 @@ MonoBehaviour:
   m_GameObject: {fileID: 0}
   m_Enabled: 1
   m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 527f1e60a4827214db784ca5e9d996eb, type: 3}
+  m_Script: {fileID: 11500000, guid: c36fe1240d009fd41e185e5588b679d9, type: 3}
   m_Name: tut1
-  m_EditorClassIdentifier: Assembly-CSharp::LevelSet
+  m_EditorClassIdentifier: Assembly-CSharp::TutorialLevelSet
   setName: tut1
   levels:
   - letter: E
@@ -29,3 +29,6 @@ MonoBehaviour:
   - letter: R
     color: grey
     mesh: cube
+  trialInstruction: {fileID: 8300000, guid: 32c9e03dc25f19043b6719abe2b161f9, type: 3}
+  firstLevelInstruction: {fileID: 8300000, guid: 0be5a8a9fc61864449053cc59b46ef2d, type: 3}
+  firstLevelGrabClip: {fileID: 8300000, guid: 25b34bc1d19da3346b8218158b43fa98, type: 3}

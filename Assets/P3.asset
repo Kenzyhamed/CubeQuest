@@ -17,18 +17,26 @@ MonoBehaviour:
   - letter: P
     color: blue
     mesh: sphere
+    introClip: {fileID: 0}
   - letter: L
     color: red
     mesh: cylinder
+    introClip: {fileID: 0}
   - letter: F
     color: green
     mesh: cylinder
+    introClip: {fileID: 0}
   - letter: R
     color: green
     mesh: sphere
+    introClip: {fileID: 0}
   - letter: P
     color: blue
     mesh: cylinder
+    introClip: {fileID: 0}
   - letter: N
     color: red
     mesh: sphere
+    introClip: {fileID: 0}
+  startCue: {fileID: 0}
+  trialInstruction: {fileID: 8300000, guid: 572b697b6ec8abf4f979583d94fe02f9, type: 3}

@@ -78,9 +78,8 @@ public class SessionLogger : MonoBehaviour
     [SerializeField] private Transform leftHand;
     [SerializeField] private Transform rightHand;
 
-    [Tooltip("Optional. If assigned, level and condition flags are stamped on " +
-             "every motion sample so you can slice the trace by condition.")]
-    [SerializeField] private GameManager gameManager;
+    // Level and condition flags are stamped on every motion sample from
+    // CQSessionState, so the trace can be sliced by condition.
 
     [Header("tracked objects")]
     [Tooltip("Pull in every HoverTarget in the scene - the cubes, disks, shapes " +
@@ -435,11 +434,31 @@ public class SessionLogger : MonoBehaviour
 
     private void OnHoverChanged(HoverTarget previous, HoverTarget next, float previousDuration)
     {
+        if (ObserverHere) return;   // the observer's own hand
         if (previous != null)
             LogEvent("hover_exit", previous.TargetId, previous.Kind.ToString(), previousDuration);
 
         if (next != null)
-            LogEvent("hover_enter", next.TargetId, next.Kind.ToString());
+            LogEvent("hover_enter", next.TargetId,
+                     $"{next.Kind}, {GoalRelation(next)}, {(hover != null && hover.HoldingNow ? "holding" : "empty-handed")}");
+    }
+
+    // Is the hovered thing what the trial wants now? "goal" - the target cube
+    // before it is picked up, or a disk/pad/slot still outstanding once it is;
+    // "not goal" - anything else (cube E when the level calls for L); "no
+    // trial" outside a running trial.
+    private static string GoalRelation(HoverTarget t)
+    {
+        TrialRunner runner = TrialRunner.Instance;
+        if (runner == null || runner.OutstandingGoals.Count == 0) return "no trial";
+
+        if (runner.GuidanceStage == GuideStage.Cube || runner.GuidanceStage == GuideStage.None)
+            return HoverTarget.On(runner.PromptGoal) == t ? "goal" : "not goal";
+
+        var goals = runner.OutstandingGoals;
+        for (int i = 0; i < goals.Count; i++)
+            if (HoverTarget.On(goals[i]) == t) return "goal";
+        return "not goal";
     }
 
     // ── continuous stream ────────────────────────────────────────────────────
@@ -479,9 +498,18 @@ public class SessionLogger : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// Multiplayer, on the researcher's (host's) headset: this person only
+    /// observes. Nothing about them is logged - no motion of their own head or
+    /// hands, no hovers, no grabs. The participant's events still arrive here
+    /// (EngineLog forwards them), and the shared session events (phase,
+    /// protocol, trials) and object positions are still written.
+    /// </summary>
+    public static bool ObserverHere => !ParticipantMachine.IsThisOne();
+
     private void WriteMotionSample()
     {
-        if (head == null) return;
+        if (head == null || ObserverHere) return;
 
         Vector3 headPos = head.position;
         Quaternion headRot = head.rotation;
@@ -534,7 +562,8 @@ public class SessionLogger : MonoBehaviour
 
     private void AppendGameState()
     {
-        if (gameManager == null)
+        CQSessionState state = CQSessionState.Instance;
+        if (state == null || !state.IsSpawned)
         {
             _sb.Append(",,,");
             return;
@@ -544,10 +573,10 @@ public class SessionLogger : MonoBehaviour
         // and a logger must never be the thing that breaks a session.
         try
         {
-            _sb.Append(gameManager.currentLevel.Value.ToString(Inv)).Append(',');
-            _sb.Append(gameManager.isA.Value ? "1," : "0,");
-            _sb.Append(gameManager.isB1.Value ? "1," : "0,");
-            _sb.Append(gameManager.isB2.Value ? "1" : "0");
+            _sb.Append(state.LevelIndex.ToString(Inv)).Append(',');
+            _sb.Append(state.IsA ? "1," : "0,");
+            _sb.Append(state.IsB1 ? "1," : "0,");
+            _sb.Append(state.IsB2 ? "1" : "0");
         }
         catch
         {
@@ -579,6 +608,12 @@ public class SessionLogger : MonoBehaviour
     }
 
     // ── disk ─────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Write everything buffered to disk now - e.g. when a part is abandoned,
+    /// so it is safely saved before the next one starts.
+    /// </summary>
+    public void FlushNow() { if (isLogging) Flush(); }
 
     private void Flush()
     {

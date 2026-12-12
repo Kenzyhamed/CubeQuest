@@ -76,10 +76,31 @@ public class LevelSet : ScriptableObject
     [Tooltip("Played in order. Index 0 is the first level.")]
     public LevelSpec[] levels = Array.Empty<LevelSpec>();
 
-    [Tooltip("Played when this protocol begins. Was TargetManager's start, " +
-             "test1, test2 and test3 clips - now travelling with the protocol " +
-             "they belong to.")]
-    public AudioClip startCue;
+    [Tooltip("Played at the start of every trial in this protocol, once the target " +
+             "is on screen.")]
+    public AudioClip trialInstruction;
+
+    /// <summary>Whether any level asks for a colour change.</summary>
+    public bool AnyColorStage => Any(TaskRules.NeedsColorStage);
+
+    /// <summary>Whether any level asks for a shape change.</summary>
+    public bool AnyShapeStage => Any(TaskRules.NeedsShapeStage);
+
+    bool Any(Func<LevelSpec, bool> test)
+    {
+        if (levels == null) return false;
+        foreach (LevelSpec spec in levels) if (test(spec)) return true;
+        return false;
+    }
+
+    // Level-1 coaching clips. A protocol (P1-P3) has none; the tutorial
+    // practice sets (TutorialLevelSet: tut1-tut3) override these.
+    public virtual AudioClip FirstLevelGrabClip  => null;
+    public virtual AudioClip FirstLevelColorClip => null;
+    public virtual AudioClip FirstLevelShapeClip => null;
+
+    /// <summary>The clip for the start of the given level.</summary>
+    public virtual AudioClip InstructionFor(int levelIndex) => trialInstruction;
 
     public int Count => levels != null ? levels.Length : 0;
 
